@@ -582,6 +582,8 @@ export function connStateLabel(state: string): string {
       return 'Connected';
     case 'connecting':
       return 'Connecting…';
+    case 'pending':
+      return 'Waiting for approval';
     case 'not-configured':
       return 'Not configured';
     default:
@@ -1076,8 +1078,9 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   function render(state) {
     configured = !!state.configured;
     connState = state.connState || 'offline';
-    dot.className = 'dot' + (connState === 'connected' ? ' connected' : connState === 'connecting' ? ' connecting' : '');
-    statusText.textContent = state.connLabel;
+    const pairingPending = state.deviceStatus === 'pending';
+    dot.className = 'dot' + (connState === 'connected' ? ' connected' : (connState === 'connecting' || pairingPending) ? ' connecting' : '');
+    statusText.textContent = pairingPending ? 'Waiting for approval' : state.connLabel;
     toggleBtn.title = (connState === 'connected' || connState === 'connecting') ? 'Disconnect' : 'Connect';
     if (state.relayUrl) {
       metaLine.style.display = '';
@@ -1088,13 +1091,16 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }
     contextChip.textContent = state.activeFile ? state.activeFile : 'No active file';
     contextChip.title = state.activeFile ? 'Active file attached as context: ' + state.activeFile : 'No active file — tasks are sent without file context';
-    sendBtn.disabled = !configured || sending;
-    textarea.disabled = !configured;
+    sendBtn.disabled = !configured || sending || pairingPending;
+    textarea.disabled = !configured || pairingPending;
 
     const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 48;
     if (!configured) {
       clearTurns();
       setNotice('Not paired yet. Run “Muse Bridge: Connect / Reconnect” to finish setup, then send Muse a task from here.', 'empty');
+    } else if (pairingPending) {
+      clearTurns();
+      setNotice('待批准 · Device ' + (state.deviceId || '') + ' is registered and waiting for approval. The relay owner can approve it in the admin console — or ask Muse to approve it — and this panel then connects automatically.', 'empty');
     } else {
       const tasks = state.tasks || [];
       if (state.tasksError) setNotice('Could not load tasks from the relay.', 'load-error');

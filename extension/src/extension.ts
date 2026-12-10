@@ -9,14 +9,17 @@
 
 import * as vscode from 'vscode';
 import * as path from 'node:path';
+import { hostname } from 'node:os';
 import WebSocket from 'ws';
 import { dispatchTool } from './tools';
 import { resolveWorkspacePath } from './pathGuard';
-import { getTask, listOwnTasks, submitTask } from './relayClient';
+import { fetchDeviceSelf, getTask, listOwnTasks, registerDevice, submitTask } from './relayClient';
+import { defaultDeviceLabel, generateIdentity, hashDeviceKey } from './identity';
 import { resolveRelayUrl } from './panelView';
 import { PanelProvider } from './panel';
 
 const DEVICE_KEY_SECRET = 'museBridge.deviceKey';
+const DEVICE_ID_SECRET = 'museBridge.deviceId';
 const TASK_POLL_INTERVAL_MS = 5_000;
 const TASK_POLL_MAX_ROUNDS = 120; // ~10 minutes
 const SELECTION_CONTEXT_CAP = 4_000;
@@ -27,7 +30,7 @@ interface BridgeConfig {
   mode: string;
 }
 
-type ConnState = 'not-configured' | 'connecting' | 'connected' | 'offline';
+type ConnState = 'not-configured' | 'connecting' | 'connected' | 'offline' | 'pending';
 
 let output: vscode.OutputChannel;
 let statusBar: vscode.StatusBarItem;
@@ -38,6 +41,13 @@ let reconnectTimer: NodeJS.Timeout | undefined;
 let reconnectDelayMs = 1_000;
 let secrets: vscode.SecretStorage;
 let panel: PanelProvider | undefined;
+/** Device id of a self-generated identity (kept in SecretStorage next
+ *  to the key). The museBridge.deviceId setting, when set, wins — it
+ *  belongs to the legacy admin-provisioned flow. */
+let identityDeviceId = '';
+/** Last known relay-side device status: 'pending' | 'active' | ''. */
+let deviceStatus = '';
+let pendingTimer: NodeJS.Timeout | undefined;
 
 function log(line: string): void {
   output.appendLine(`[${new Date().toISOString()}] ${line}`);
@@ -60,6 +70,11 @@ async function getDeviceKey(): Promise<string | undefined> {
   return key && key.trim() ? key : undefined;
 }
 
+async function getStoredDeviceId(): Promise<string> {
+  const id = await secrets.get(DEVICE_ID_SECRET);
+  return id && id.trim() ? id.trim() : '';
+}
+
 function setStatus(next: ConnState, detail?: string): void {
   state = next;
   const labels: Record<ConnState, string> = {
@@ -67,6 +82,7 @@ function setStatus(next: ConnState, detail?: string): void {
     connecting: '$(sync~spin) Muse Bridge: connecting…',
     connected: '$(plug) Muse Bridge: connected',
     offline: '$(debug-disconnect) Muse Bridge: offline',
+    pending: '$(clock) Muse Bridge: waiting for approval',
   };
   statusBar.text = labels[next];
   statusBar.tooltip = detail ?? `Muse Bridge relay connection: ${next}`;
@@ -85,9 +101,14 @@ function summarizeArgs(args: unknown): string {
 }
 
 async function ensureConfigured(interactive: boolean): Promise<{ cfg: BridgeConfig; deviceKey: string } | undefined> {
-  let cfg = readConfig();
+  const base = readConfig();
   let deviceKey = await getDeviceKey();
-  if (cfg.relayUrl && cfg.deviceId && deviceKey) return { cfg, deviceKey };
+  const storedId = await getStoredDeviceId();
+  if (storedId) identityDeviceId = storedId;
+  let deviceId = base.deviceId || storedId;
+  if (base.relayUrl && deviceId && deviceKey) {
+    return { cfg: { ...base, deviceId }, deviceKey };
+  }
   if (!interactive) return undefined;
 
   const settings = vscode.workspace.getConfiguration('museBridge');
@@ -114,7 +135,36 @@ async function ensureConfigured(interactive: boolean): Promise<{ cfg: BridgeConf
     if (!url) return undefined;
     await settings.update('relayUrl', url.trim().replace(/\/+$/, ''), vscode.ConfigurationTarget.Global);
   }
-  if (!cfg.deviceId) {
+
+  if (!deviceId && !deviceKey) {
+    // No identity anywhere: offer the two pairing paths. The default
+    // is self-registration — this machine generates its own identity
+    // and the relay owner approves it (see registerNewIdentity). The
+    // alternative is the legacy flow for admin-provisioned devices.
+    type PairChoice = vscode.QuickPickItem & { action: 'generate' | 'paste' };
+    const pick = await vscode.window.showQuickPick<PairChoice>(
+      [
+        {
+          label: 'Generate a new device identity (recommended)',
+          detail: 'This VS Code creates its own device id and key, registers with the relay, and waits for the owner to approve it.',
+          action: 'generate',
+        },
+        {
+          label: 'Enter an existing device key',
+          detail: 'For devices provisioned by the relay admin (device id + key issued out-of-band).',
+          action: 'paste',
+        },
+      ],
+      { placeHolder: 'How should this VS Code pair with the relay?', ignoreFocusOut: true },
+    );
+    if (!pick) return undefined;
+    if (pick.action === 'generate') {
+      await registerNewIdentity(readConfig().relayUrl);
+      return undefined; // registered — pending approval, not connectable yet
+    }
+    // 'paste' falls through to the id/key prompts below.
+  }
+  if (!deviceId) {
     const id = await vscode.window.showInputBox({
       title: 'Muse Bridge: device id',
       prompt: 'Device id issued by the relay when this device was created',
@@ -123,6 +173,7 @@ async function ensureConfigured(interactive: boolean): Promise<{ cfg: BridgeConf
     });
     if (!id) return undefined;
     await settings.update('deviceId', id.trim(), vscode.ConfigurationTarget.Global);
+    deviceId = id.trim();
   }
   if (!deviceKey) {
     const key = await vscode.window.showInputBox({
@@ -134,11 +185,125 @@ async function ensureConfigured(interactive: boolean): Promise<{ cfg: BridgeConf
     });
     if (!key) return undefined;
     await secrets.store(DEVICE_KEY_SECRET, key.trim());
+    deviceKey = await getDeviceKey();
   }
-  cfg = readConfig();
-  deviceKey = await getDeviceKey();
-  if (!cfg.relayUrl || !cfg.deviceId || !deviceKey) return undefined;
-  return { cfg, deviceKey };
+  const cfg = readConfig();
+  if (!cfg.relayUrl || !deviceId || !deviceKey) return undefined;
+  return { cfg: { ...cfg, deviceId }, deviceKey };
+}
+
+/**
+ * Self-registration pairing: generate this machine's device identity,
+ * keep id + key in SecretStorage, and register only the key's SHA-256
+ * hash with the relay. The device starts 'pending' there;
+ * pollDeviceStatus watches for the owner's approval and connects as
+ * soon as it lands.
+ */
+async function registerNewIdentity(relayUrl: string): Promise<void> {
+  const identity = generateIdentity();
+  const label = await vscode.window.showInputBox({
+    title: 'Muse Bridge: name this device',
+    prompt: 'Label shown in the relay admin console so the owner recognises this machine',
+    value: defaultDeviceLabel(hostname()),
+    validateInput: (v) => (v.trim() ? undefined : 'Label is required'),
+    ignoreFocusOut: true,
+  });
+  if (!label) return;
+  const outcome = await registerDevice(
+    relayUrl,
+    identity.deviceId,
+    label.trim(),
+    hashDeviceKey(identity.deviceKey),
+  );
+  if (!outcome.ok) {
+    const where =
+      outcome.httpStatus !== undefined
+        ? ` (${outcome.httpStatus}: ${outcome.error})`
+        : ` (${outcome.error})`;
+    void vscode.window.showErrorMessage(`Muse Bridge: registration failed${where}`);
+    log(`device registration failed${where}`);
+    return;
+  }
+  await secrets.store(DEVICE_ID_SECRET, identity.deviceId);
+  await secrets.store(DEVICE_KEY_SECRET, identity.deviceKey);
+  identityDeviceId = identity.deviceId;
+  deviceStatus = 'pending';
+  setStatus('pending', `Device ${identity.deviceId} registered — waiting for approval`);
+  log(`registered device ${identity.deviceId} with relay ${relayUrl}; waiting for approval`);
+  void vscode.window.showInformationMessage(
+    `Muse Bridge: device ${identity.deviceId} is registered and waiting for approval. ` +
+      'The relay owner can approve it in the admin console (or ask Muse to approve it); ' +
+      'this VS Code connects automatically once approved.',
+  );
+  startPendingPoll();
+}
+
+function startPendingPoll(): void {
+  if (pendingTimer) return;
+  pendingTimer = setInterval(() => void pollDeviceStatus(), TASK_POLL_INTERVAL_MS);
+}
+
+function stopPendingPoll(): void {
+  if (pendingTimer) {
+    clearInterval(pendingTimer);
+    pendingTimer = undefined;
+  }
+}
+
+/** While a self-registered device is pending, poll its relay-side
+ *  status until the owner approves it (then connect) or the relay
+ *  forgets the key entirely (device deleted — stop and say so). */
+async function pollDeviceStatus(): Promise<void> {
+  const deviceKey = await getDeviceKey();
+  if (!deviceKey) {
+    stopPendingPoll();
+    return;
+  }
+  const outcome = await fetchDeviceSelf(readConfig().relayUrl, deviceKey);
+  if (!outcome.ok) {
+    if (outcome.httpStatus === 401) {
+      stopPendingPoll();
+      deviceStatus = '';
+      setStatus(
+        'not-configured',
+        'The relay does not recognise this device key — it may have been deleted. Run "Muse Bridge: Reset Device Identity" to pair again.',
+      );
+      log('pending poll: relay rejected the device key (401); the device appears deleted');
+    }
+    return; // transient failures keep polling
+  }
+  deviceStatus = outcome.device.status;
+  identityDeviceId = outcome.device.device_id || identityDeviceId;
+  if (outcome.device.status === 'active') {
+    stopPendingPoll();
+    log(`device ${outcome.device.device_id} approved — connecting`);
+    void connect();
+  }
+}
+
+/**
+ * Forget the stored device identity so this machine can pair again
+ * from scratch. Only the local SecretStorage entries are cleared; the
+ * relay-side record is the owner's to delete in the admin console.
+ */
+async function resetIdentity(): Promise<void> {
+  const answer = await vscode.window.showWarningMessage(
+    'Reset this device identity? The device id and key stored in SecretStorage will be deleted, ' +
+      'and this VS Code will pair again from scratch. The relay-side device record is not touched.',
+    { modal: true },
+    'Reset identity',
+  );
+  if (answer !== 'Reset identity') return;
+  disconnect();
+  await secrets.delete(DEVICE_ID_SECRET);
+  await secrets.delete(DEVICE_KEY_SECRET);
+  identityDeviceId = '';
+  deviceStatus = '';
+  setStatus('not-configured');
+  log('device identity reset by user');
+  void vscode.window.showInformationMessage(
+    'Muse Bridge: device identity reset. Run "Muse Bridge: Connect / Reconnect" to pair again.',
+  );
 }
 
 function wsUrlFor(relayUrl: string): string {
@@ -165,6 +330,27 @@ async function connect(): Promise<void> {
     return;
   }
   const { cfg, deviceKey } = ensured;
+  // A self-registered device must be approved before the relay accepts
+  // its WebSocket; check first so a pending device waits (and polls)
+  // instead of spinning on rejected upgrades. Older relays without
+  // the endpoint answer 404 — fall through to the plain connect then.
+  const self = await fetchDeviceSelf(cfg.relayUrl, deviceKey);
+  if (self.ok) {
+    deviceStatus = self.device.status;
+    identityDeviceId = self.device.device_id || identityDeviceId;
+    if (self.device.status === 'pending') {
+      setStatus('pending', `Device ${cfg.deviceId} is registered — waiting for approval`);
+      startPendingPoll();
+      return;
+    }
+  } else if (self.httpStatus === 401) {
+    setStatus(
+      'not-configured',
+      'The relay does not recognise this device key. Run "Muse Bridge: Reset Device Identity" to pair again.',
+    );
+    log('connect aborted: relay rejected the device key (401)');
+    return;
+  }
   setStatus('connecting', `Connecting to ${cfg.relayUrl}`);
   log(`connecting to relay ${cfg.relayUrl} as device ${cfg.deviceId} (mode: ${cfg.mode})`);
   const socket = new WebSocket(wsUrlFor(cfg.relayUrl), {
@@ -236,6 +422,7 @@ async function handleMessage(socket: WebSocket, raw: string): Promise<void> {
 
 function disconnect(): void {
   manualDisconnect = true;
+  stopPendingPoll();
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
@@ -344,11 +531,13 @@ export function activate(context: vscode.ExtensionContext): void {
     getSnapshot: () => {
       const cfg = readConfig();
       const editor = vscode.window.activeTextEditor;
+      const deviceId = cfg.deviceId || identityDeviceId;
       return {
         connState: state,
-        configured: Boolean(cfg.relayUrl && cfg.deviceId),
-        deviceId: cfg.deviceId,
+        configured: Boolean(cfg.relayUrl && deviceId),
+        deviceId,
         relayUrl: cfg.relayUrl,
+        deviceStatus,
         activeFile:
           editor && editor.document.uri.scheme === 'file'
             ? path.basename(editor.document.uri.fsPath)
@@ -384,6 +573,10 @@ export function activate(context: vscode.ExtensionContext): void {
       };
     },
     listTasks: async () => {
+      // A pending device has no tasks to list (the relay would 403);
+      // answer locally so the panel shows the approval notice instead
+      // of a load error.
+      if (deviceStatus === 'pending') return [];
       const ensured = await ensureConfigured(false);
       if (!ensured) return undefined;
       return listOwnTasks(ensured.cfg.relayUrl, ensured.deviceKey);
@@ -399,9 +592,11 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('museBridge.connect', async () => {
       const ensured = await ensureConfigured(true);
       if (ensured) void connect();
-      else setStatus('not-configured');
+      // A just-registered device is pending approval, not unconfigured.
+      else if (deviceStatus !== 'pending') setStatus('not-configured');
     }),
     vscode.commands.registerCommand('museBridge.disconnect', () => disconnect()),
+    vscode.commands.registerCommand('museBridge.resetIdentity', () => void resetIdentity()),
     vscode.commands.registerCommand('museBridge.showLog', () => output.show()),
     vscode.window.onDidChangeActiveTextEditor(() => void panel?.refresh()),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -421,7 +616,9 @@ export function activate(context: vscode.ExtensionContext): void {
   log(`Muse Bridge activated (mode: ${cfg.mode}; MVP is read-only)`);
   void (async () => {
     const key = await getDeviceKey();
-    if (cfg.relayUrl && cfg.deviceId && key) void connect();
+    const storedId = await getStoredDeviceId();
+    if (storedId) identityDeviceId = storedId;
+    if (cfg.relayUrl && (cfg.deviceId || storedId) && key) void connect();
     else setStatus('not-configured');
   })();
 }

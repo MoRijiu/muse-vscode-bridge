@@ -221,6 +221,49 @@ test('databases from before progress streaming gain the column on open', async (
   await relay.close();
 });
 
+test('databases from before self-registration gain the status column, devices active', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-status-migrate-'));
+  const dbFile = join(dir, 'relay.db');
+  const old = new DatabaseSync(dbFile);
+  old.exec(`
+    CREATE TABLE devices (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      key_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT,
+      revoked INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO devices (id, label, key_hash, created_at, last_seen_at, revoked)
+    VALUES ('dev_oldtimer', 'old laptop', '${hashKey('mvb_old-timer-key')}', '2026-01-01T00:00:00.000Z', NULL, 0);
+  `);
+  old.close();
+
+  const { relay, base } = await startRelay({ dbFile });
+  const devices = await api(base, 'GET', '/v1/devices', { token: ADMIN });
+  assert.equal(devices.data.devices.length, 1);
+  assert.equal(devices.data.devices[0].device_id, 'dev_oldtimer');
+  // Pre-existing devices were admin-created: they come up active,
+  // never pending.
+  assert.equal(devices.data.devices[0].status, 'active');
+
+  const me = await api(base, 'GET', '/v1/devices/me', { token: 'mvb_old-timer-key' });
+  assert.equal(me.status, 200);
+  assert.equal(me.data.status, 'active');
+
+  // And a self-registration against the migrated database lands pending.
+  const reg = await api(base, 'POST', '/v1/devices/register', {
+    body: {
+      device_id: 'dev_newcomer_0001',
+      label: 'newcomer',
+      key_hash: hashKey('mvb_newcomer-key'),
+    },
+  });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.data.status, 'pending');
+  await relay.close();
+});
+
 test('concurrent claims: exactly one wins, the other conflicts', async () => {
   const { relay, base } = await startRelay({});
   const created = await api(base, 'POST', '/v1/devices', { token: ADMIN, body: { label: 'racer' } });

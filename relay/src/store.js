@@ -23,6 +23,12 @@ function deviceFromRow(row) {
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
     revoked: Boolean(row.revoked),
+    // Approval lifecycle for self-registered devices: 'pending' until
+    // the owner approves, then 'active'. Admin-created devices and all
+    // rows from before this column existed are 'active'. Revocation
+    // stays a separate terminal flag (set by DELETE) so the two axes
+    // never get conflated.
+    status: row.status ?? 'active',
   };
 }
 
@@ -56,7 +62,8 @@ export class Store {
         key_hash TEXT NOT NULL,
         created_at TEXT NOT NULL,
         last_seen_at TEXT,
-        revoked INTEGER NOT NULL DEFAULT 0
+        revoked INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active'
       );
       CREATE INDEX IF NOT EXISTS idx_devices_key_hash ON devices (key_hash);
       CREATE TABLE IF NOT EXISTS tasks (
@@ -78,6 +85,14 @@ export class Store {
     const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all();
     if (!taskColumns.some((c) => c.name === 'progress')) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN progress TEXT NOT NULL DEFAULT ''");
+    }
+    // Databases created before device self-registration have no status
+    // column; add it in place. Existing devices were all created by the
+    // admin, so they default to 'active' — only devices that register
+    // themselves afterwards start out 'pending'.
+    const deviceColumns = this.db.prepare('PRAGMA table_info(devices)').all();
+    if (!deviceColumns.some((c) => c.name === 'status')) {
+      this.db.exec("ALTER TABLE devices ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
     }
     this.closed = false;
     this.migrateFromJson(legacyJsonFile);
@@ -117,9 +132,17 @@ export class Store {
   insertDevice(d) {
     this.db
       .prepare(
-        'INSERT INTO devices (id, label, key_hash, created_at, last_seen_at, revoked) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO devices (id, label, key_hash, created_at, last_seen_at, revoked, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(d.id, d.label, d.keyHash, d.createdAt, d.lastSeenAt ?? null, d.revoked ? 1 : 0);
+      .run(
+        d.id,
+        d.label,
+        d.keyHash,
+        d.createdAt,
+        d.lastSeenAt ?? null,
+        d.revoked ? 1 : 0,
+        d.status ?? 'active',
+      );
   }
 
   insertTask(t) {
@@ -160,6 +183,13 @@ export class Store {
 
   revokeDevice(id) {
     const { changes } = this.db.prepare('UPDATE devices SET revoked = 1 WHERE id = ?').run(id);
+    return changes > 0;
+  }
+
+  setDeviceStatus(id, status) {
+    const { changes } = this.db
+      .prepare('UPDATE devices SET status = ? WHERE id = ?')
+      .run(status, id);
     return changes > 0;
   }
 
