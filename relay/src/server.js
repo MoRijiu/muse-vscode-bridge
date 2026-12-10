@@ -1,0 +1,415 @@
+// muse-vscode-bridge relay: device registry, task inbox, tool-call routing.
+// See docs/PROTOCOL.md for the wire contract and docs/DESIGN.md for the
+// security model. The relay forwards tool calls and results; it never
+// persists file contents and never logs tool arguments or credentials.
+
+import { createServer } from 'node:http';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import { Store } from './store.js';
+
+const CLAIM_STALE_MS = 10 * 60 * 1000;
+const CALL_CACHE_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+const MAX_TOOL_TIMEOUT_MS = 120_000;
+
+export function hashKey(key) {
+  return createHash('sha256').update(key).digest('hex');
+}
+
+function newId(prefix) {
+  return `${prefix}_${randomBytes(12).toString('base64url')}`;
+}
+
+function newDeviceKey() {
+  return `mvb_${randomBytes(24).toString('base64url')}`;
+}
+
+function tokenEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+function publicDevice(d, online) {
+  return {
+    device_id: d.id,
+    label: d.label,
+    online: Boolean(online),
+    created_at: d.createdAt,
+    last_seen_at: d.lastSeenAt,
+    revoked: d.revoked,
+  };
+}
+
+export function createRelay(config = {}) {
+  const adminToken = config.adminToken || '';
+  const museToken = config.museToken || '';
+  if (!adminToken || !museToken) {
+    throw new Error('relay requires adminToken and museToken');
+  }
+  const store = new Store(config.dataFile || null);
+  const connections = new Map(); // deviceId -> ws
+  const pendingCalls = new Map(); // callId -> {resolve, timer}
+  const callCache = new Map(); // callId -> {at, outcome}
+
+  function sendJson(res, status, body) {
+    const data = JSON.stringify(body);
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(data);
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > 1_000_000) {
+          reject(new Error('body_too_large'));
+          req.destroy();
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on('end', () => {
+        if (!chunks.length) return resolve({});
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch {
+          reject(new Error('invalid_json'));
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  function bearer(req) {
+    const h = req.headers.authorization || '';
+    return h.startsWith('Bearer ') ? h.slice(7) : '';
+  }
+
+  function authAdmin(req) {
+    return tokenEqual(bearer(req), adminToken);
+  }
+
+  function authMuse(req) {
+    return tokenEqual(bearer(req), museToken);
+  }
+
+  function authDevice(req) {
+    const key = bearer(req);
+    if (!key) return null;
+    return store.findDeviceByKeyHash(hashKey(key));
+  }
+
+  function recycleStaleClaims() {
+    const now = Date.now();
+    for (const t of store.listTasks()) {
+      if (t.status === 'claimed' && t.claimed_at && now - Date.parse(t.claimed_at) > CLAIM_STALE_MS) {
+        t.status = 'queued';
+        t.claimed_at = null;
+        t.updated_at = new Date().toISOString();
+        store.updateTask(t);
+      }
+    }
+  }
+
+  function cacheOutcome(callId, outcome) {
+    callCache.set(callId, { at: Date.now(), outcome });
+    for (const [id, v] of callCache) {
+      if (Date.now() - v.at > CALL_CACHE_TTL_MS) callCache.delete(id);
+    }
+  }
+
+  async function handleToolCall(req, res) {
+    if (!authMuse(req)) return sendJson(res, 403, { error: 'forbidden' });
+    let body;
+    try {
+      body = await readBody(req);
+    } catch {
+      return sendJson(res, 400, { error: 'invalid_body' });
+    }
+    const { device_id, tool, args } = body || {};
+    if (!device_id || !tool || typeof tool !== 'string') {
+      return sendJson(res, 400, { error: 'invalid_body' });
+    }
+    const device = store.getDevice(device_id);
+    if (!device || device.revoked) return sendJson(res, 404, { error: 'not_found' });
+    const callId = typeof body.call_id === 'string' && body.call_id ? body.call_id : newId('call');
+    const cached = callCache.get(callId);
+    if (cached) return sendJson(res, 200, cached.outcome);
+    const ws = connections.get(device_id);
+    if (!ws || ws.readyState !== ws.OPEN) {
+      return sendJson(res, 503, { error: 'device_offline' });
+    }
+    const timeoutMs = Math.min(
+      Math.max(Number(body.timeout_ms) || DEFAULT_TOOL_TIMEOUT_MS, 1000),
+      MAX_TOOL_TIMEOUT_MS,
+    );
+    const outcome = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingCalls.delete(callId);
+        resolve({ status: 504, body: { error: 'tool_timeout' } });
+      }, timeoutMs);
+      pendingCalls.set(callId, {
+        deviceId: device_id,
+        resolve: (result) => {
+          clearTimeout(timer);
+          pendingCalls.delete(callId);
+          resolve({ status: 200, body: { call_id: callId, ...result } });
+        },
+        fail: (status, error) => {
+          clearTimeout(timer);
+          pendingCalls.delete(callId);
+          resolve({ status, body: { error } });
+        },
+      });
+      try {
+        ws.send(JSON.stringify({ type: 'tool_call', call_id: callId, tool, args: args || {} }));
+      } catch {
+        clearTimeout(timer);
+        pendingCalls.delete(callId);
+        resolve({ status: 502, body: { error: 'device_disconnected' } });
+      }
+    });
+    if (outcome.status === 200) cacheOutcome(callId, outcome.body);
+    return sendJson(res, outcome.status, outcome.body);
+  }
+
+  async function route(req, res) {
+    const url = new URL(req.url, 'http://relay.local');
+    const path = url.pathname;
+    const method = req.method;
+
+    if (method === 'GET' && path === '/health') {
+      return sendJson(res, 200, { ok: true, devices_online: connections.size });
+    }
+
+    if (method === 'POST' && path === '/v1/devices') {
+      if (!authAdmin(req)) return sendJson(res, 403, { error: 'forbidden' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid_body' });
+      }
+      const label = typeof body.label === 'string' && body.label ? body.label : 'unnamed device';
+      const key = newDeviceKey();
+      const device = {
+        id: newId('dev'),
+        label,
+        keyHash: hashKey(key),
+        createdAt: new Date().toISOString(),
+        lastSeenAt: null,
+        revoked: false,
+      };
+      store.addDevice(device);
+      return sendJson(res, 201, { device_id: device.id, device_key: key, label });
+    }
+
+    if (method === 'GET' && path === '/v1/devices') {
+      if (!authAdmin(req) && !authMuse(req)) return sendJson(res, 403, { error: 'forbidden' });
+      const list = store.listDevices().map((d) => publicDevice(d, connections.has(d.id)));
+      return sendJson(res, 200, { devices: list });
+    }
+
+    const deviceMatch = path.match(/^\/v1\/devices\/([^/]+)$/);
+    if (method === 'DELETE' && deviceMatch) {
+      if (!authAdmin(req)) return sendJson(res, 403, { error: 'forbidden' });
+      const id = decodeURIComponent(deviceMatch[1]);
+      if (!store.revokeDevice(id)) return sendJson(res, 404, { error: 'not_found' });
+      const ws = connections.get(id);
+      if (ws) ws.close(4001, 'device revoked');
+      return sendJson(res, 200, { revoked: true, device_id: id });
+    }
+
+    if (method === 'POST' && path === '/v1/tasks') {
+      const device = authDevice(req);
+      if (!device) return sendJson(res, 401, { error: 'unauthorized' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid_body' });
+      }
+      if (typeof body.instruction !== 'string' || !body.instruction.trim()) {
+        return sendJson(res, 400, { error: 'invalid_body' });
+      }
+      const now = new Date().toISOString();
+      const task = {
+        id: newId('task'),
+        device_id: device.id,
+        instruction: body.instruction,
+        context: body.context && typeof body.context === 'object' ? body.context : null,
+        status: 'queued',
+        created_at: now,
+        claimed_at: null,
+        result: null,
+        updated_at: now,
+      };
+      store.addTask(task);
+      store.touchDevice(device.id);
+      return sendJson(res, 201, task);
+    }
+
+    if (method === 'GET' && path === '/v1/inbox') {
+      if (!authMuse(req)) return sendJson(res, 403, { error: 'forbidden' });
+      recycleStaleClaims();
+      const tasks = store
+        .listTasks()
+        .filter((t) => t.status === 'queued')
+        .sort((a, b) => a.created_at.localeCompare(b.created_at));
+      return sendJson(res, 200, { tasks });
+    }
+
+    const claimMatch = path.match(/^\/v1\/tasks\/([^/]+)\/claim$/);
+    if (method === 'POST' && claimMatch) {
+      if (!authMuse(req)) return sendJson(res, 403, { error: 'forbidden' });
+      recycleStaleClaims();
+      const task = store.getTask(decodeURIComponent(claimMatch[1]));
+      if (!task) return sendJson(res, 404, { error: 'not_found' });
+      if (task.status !== 'queued') return sendJson(res, 409, { error: 'conflict' });
+      task.status = 'claimed';
+      task.claimed_at = new Date().toISOString();
+      task.updated_at = task.claimed_at;
+      store.updateTask(task);
+      return sendJson(res, 200, task);
+    }
+
+    const resultMatch = path.match(/^\/v1\/tasks\/([^/]+)\/result$/);
+    if (method === 'POST' && resultMatch) {
+      if (!authMuse(req)) return sendJson(res, 403, { error: 'forbidden' });
+      const task = store.getTask(decodeURIComponent(resultMatch[1]));
+      if (!task) return sendJson(res, 404, { error: 'not_found' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid_body' });
+      }
+      if (body.status !== 'done' && body.status !== 'failed') {
+        return sendJson(res, 400, { error: 'invalid_body' });
+      }
+      const now = new Date().toISOString();
+      task.status = body.status;
+      task.result = { status: body.status, summary: String(body.summary || ''), at: now };
+      task.updated_at = now;
+      store.updateTask(task);
+      return sendJson(res, 200, task);
+    }
+
+    const taskMatch = path.match(/^\/v1\/tasks\/([^/]+)$/);
+    if (method === 'GET' && taskMatch) {
+      const task = store.getTask(decodeURIComponent(taskMatch[1]));
+      if (!task) return sendJson(res, 404, { error: 'not_found' });
+      if (authMuse(req)) return sendJson(res, 200, task);
+      const device = authDevice(req);
+      if (device && device.id === task.device_id) return sendJson(res, 200, task);
+      return sendJson(res, 403, { error: 'forbidden' });
+    }
+
+    if (method === 'POST' && path === '/v1/tools/call') {
+      return handleToolCall(req, res);
+    }
+
+    return sendJson(res, 404, { error: 'not_found' });
+  }
+
+  const httpServer = createServer((req, res) => {
+    route(req, res).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { error: 'internal' });
+    });
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+  httpServer.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url, 'http://relay.local');
+    if (url.pathname !== '/v1/device/connect') {
+      socket.destroy();
+      return;
+    }
+    const device = authDevice(req);
+    if (!device) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.__deviceId = device.id;
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    const deviceId = ws.__deviceId;
+    const old = connections.get(deviceId);
+    if (old && old !== ws) old.close(4000, 'replaced by new connection');
+    connections.set(deviceId, ws);
+    store.touchDevice(deviceId);
+    ws.isAlive = true;
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+    ws.send(JSON.stringify({ type: 'hello', device_id: deviceId, server_time: new Date().toISOString() }));
+    ws.on('message', (data) => {
+      let msg;
+      try {
+        msg = JSON.parse(data.toString('utf8'));
+      } catch {
+        return;
+      }
+      if (msg.type === 'ping') {
+        ws.send(JSON.stringify({ type: 'pong' }));
+        return;
+      }
+      if (msg.type === 'tool_result' && typeof msg.call_id === 'string') {
+        const pending = pendingCalls.get(msg.call_id);
+        if (pending) {
+          pending.resolve(
+            msg.ok
+              ? { ok: true, result: msg.result ?? null }
+              : { ok: false, error: String(msg.error || 'tool_error') },
+          );
+        }
+      }
+    });
+    const cleanup = () => {
+      if (connections.get(deviceId) === ws) connections.delete(deviceId);
+      for (const pending of [...pendingCalls.values()]) {
+        if (pending.deviceId === deviceId) pending.fail(502, 'device_disconnected');
+      }
+    };
+    ws.on('close', cleanup);
+    ws.on('error', cleanup);
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      ws.ping();
+    }
+  }, 30_000);
+  heartbeat.unref?.();
+
+  return {
+    httpServer,
+    store,
+    connections,
+    listen(port, host) {
+      return new Promise((resolve) => {
+        httpServer.listen(port, host, () => resolve(httpServer.address()));
+      });
+    },
+    close() {
+      clearInterval(heartbeat);
+      for (const ws of wss.clients) ws.terminate();
+      return new Promise((resolve) => httpServer.close(() => resolve()));
+    },
+  };
+}
