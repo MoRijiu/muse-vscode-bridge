@@ -50,7 +50,7 @@ export function createRelay(config = {}) {
   if (!adminToken || !museToken) {
     throw new Error('relay requires adminToken and museToken');
   }
-  const store = new Store(config.dataFile || null);
+  const store = new Store(config.dbFile || null, { legacyJsonFile: config.dataFile || null });
   const connections = new Map(); // deviceId -> ws
   const pendingCalls = new Map(); // callId -> {resolve, timer}
   const callCache = new Map(); // callId -> {at, outcome}
@@ -453,7 +453,12 @@ export function createRelay(config = {}) {
     close() {
       clearInterval(heartbeat);
       for (const ws of wss.clients) ws.terminate();
-      return new Promise((resolve) => httpServer.close(() => resolve()));
+      return new Promise((resolve) =>
+        httpServer.close(() => {
+          store.close();
+          resolve();
+        }),
+      );
     },
   };
 }

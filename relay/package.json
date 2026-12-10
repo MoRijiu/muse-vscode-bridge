@@ -4,7 +4,7 @@
   },
   "description": "Relay service for muse-vscode-bridge: device registry, task inbox, tool-call routing.",
   "engines": {
-    "node": ">=20"
+    "node": ">=23.4.0"
   },
   "license": "MIT",
   "main": "src/index.js",
