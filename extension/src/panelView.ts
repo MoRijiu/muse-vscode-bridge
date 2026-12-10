@@ -1627,10 +1627,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 48;
     if (!configured) {
       clearTurns();
-      setNotice('Not paired yet. Run “Muse Bridge: Connect / Reconnect” to finish setup, then send Muse a task from here.', 'empty');
+      setNotice('Not paired yet. Run “Muse Bridge: Connect / Reconnect” — this VS Code creates its own device identity automatically (there is no device code to enter), then waits for the relay owner to approve it.', 'empty');
     } else if (pairingPending) {
       clearTurns();
-      setNotice('待批准 · Device ' + (state.deviceId || '') + ' is registered and waiting for approval. The relay owner can approve it in the admin console — or ask Muse to approve it — and this panel then connects automatically.', 'empty');
+      setNotice('待批准 · Device ' + (state.deviceId || '') + ' was created automatically by this VS Code and is waiting for approval. The relay owner can approve it in the admin console — or ask Muse to approve it — and this panel then connects automatically.', 'empty');
     } else {
       const tasks = state.tasks || [];
       if (state.tasksError) setNotice('Could not load tasks from the relay.', 'load-error');

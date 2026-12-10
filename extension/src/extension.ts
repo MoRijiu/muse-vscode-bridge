@@ -18,7 +18,9 @@ import { createWriteHost, registerWriteDiffProvider } from './writeTools';
 import type { WriteHost } from './writeOps';
 import { resolveWorkspacePath } from './pathGuard';
 import { fetchDeviceSelf, getTask, listOwnTasks, registerDevice, submitTask } from './relayClient';
-import { defaultDeviceLabel, generateIdentity, hashDeviceKey } from './identity';
+import { defaultDeviceLabel } from './identity';
+import { ensurePairing, pairWithExistingKey } from './pairing';
+import type { PairingHost } from './pairing';
 import { resolveRelayUrl } from './panelView';
 import { PanelProvider } from './panel';
 
@@ -120,144 +122,107 @@ function summarizeArgs(args: unknown): string {
   }
 }
 
-async function ensureConfigured(interactive: boolean): Promise<{ cfg: BridgeConfig; deviceKey: string } | undefined> {
-  const base = readConfig();
-  let deviceKey = await getDeviceKey();
-  const storedId = await getStoredDeviceId();
-  if (storedId) identityDeviceId = storedId;
-  let deviceId = base.deviceId || storedId;
-  if (base.relayUrl && deviceId && deviceKey) {
-    return { cfg: { ...base, deviceId }, deviceKey };
-  }
-  if (!interactive) return undefined;
-
+/**
+ * The PairingHost adapter: wires the pure pairing flows (pairing.ts)
+ * to SecretStorage, settings, the relay client and the panel. The
+ * prompt methods are the legacy paste-a-key inputs — the default flow
+ * never calls them; only the Advanced command's flow does.
+ */
+function createPairingHost(): PairingHost {
   const settings = vscode.workspace.getConfiguration('museBridge');
-  // The relayUrl setting (with its default) is the source of truth, so
-  // there is nothing to prompt for in the normal path. Only when the
-  // setting holds a non-empty but invalid value do we offer the
-  // input-box convenience — and it writes back to the same setting.
-  const rawUrl = (settings.get<string>('relayUrl') ?? '').trim();
-  const rawUrlUsable = (() => {
-    try {
-      const u = new URL(rawUrl);
-      return u.protocol === 'http:' || u.protocol === 'https:';
-    } catch {
-      return false;
-    }
-  })();
-  if (rawUrl && !rawUrlUsable) {
-    const url = await vscode.window.showInputBox({
-      title: 'Muse Bridge: relay URL',
-      prompt: 'The museBridge.relayUrl setting is not a valid URL — enter the base URL of your relay',
-      validateInput: (v) => (/^https?:\/\/.+/.test(v.trim()) ? undefined : 'Enter an http(s) URL'),
-      ignoreFocusOut: true,
-    });
-    if (!url) return undefined;
-    await settings.update('relayUrl', url.trim().replace(/\/+$/, ''), vscode.ConfigurationTarget.Global);
-  }
-
-  if (!deviceId && !deviceKey) {
-    // No identity anywhere: offer the two pairing paths. The default
-    // is self-registration — this machine generates its own identity
-    // and the relay owner approves it (see registerNewIdentity). The
-    // alternative is the legacy flow for admin-provisioned devices.
-    type PairChoice = vscode.QuickPickItem & { action: 'generate' | 'paste' };
-    const pick = await vscode.window.showQuickPick<PairChoice>(
-      [
-        {
-          label: 'Generate a new device identity (recommended)',
-          detail: 'This VS Code creates its own device id and key, registers with the relay, and waits for the owner to approve it.',
-          action: 'generate',
-        },
-        {
-          label: 'Enter an existing device key',
-          detail: 'For devices provisioned by the relay admin (device id + key issued out-of-band).',
-          action: 'paste',
-        },
-      ],
-      { placeHolder: 'How should this VS Code pair with the relay?', ignoreFocusOut: true },
-    );
-    if (!pick) return undefined;
-    if (pick.action === 'generate') {
-      await registerNewIdentity(readConfig().relayUrl);
-      return undefined; // registered — pending approval, not connectable yet
-    }
-    // 'paste' falls through to the id/key prompts below.
-  }
-  if (!deviceId) {
-    const id = await vscode.window.showInputBox({
-      title: 'Muse Bridge: device id',
-      prompt: 'Device id issued by the relay when this device was created',
-      validateInput: (v) => (v.trim() ? undefined : 'Device id is required'),
-      ignoreFocusOut: true,
-    });
-    if (!id) return undefined;
-    await settings.update('deviceId', id.trim(), vscode.ConfigurationTarget.Global);
-    deviceId = id.trim();
-  }
-  if (!deviceKey) {
-    const key = await vscode.window.showInputBox({
-      title: 'Muse Bridge: device key',
-      prompt: 'Device key shown once by the relay at device creation (stored in SecretStorage)',
-      password: true,
-      validateInput: (v) => (v.trim() ? undefined : 'Device key is required'),
-      ignoreFocusOut: true,
-    });
-    if (!key) return undefined;
-    await secrets.store(DEVICE_KEY_SECRET, key.trim());
-    deviceKey = await getDeviceKey();
-  }
-  const cfg = readConfig();
-  if (!cfg.relayUrl || !deviceId || !deviceKey) return undefined;
-  return { cfg: { ...cfg, deviceId }, deviceKey };
+  return {
+    storedDeviceId: async () => {
+      const id = await getStoredDeviceId();
+      if (id) identityDeviceId = id;
+      return id;
+    },
+    storedDeviceKey: getDeviceKey,
+    settingDeviceId: () => readConfig().deviceId,
+    saveGeneratedIdentity: async (deviceId, deviceKey) => {
+      await secrets.store(DEVICE_ID_SECRET, deviceId);
+      await secrets.store(DEVICE_KEY_SECRET, deviceKey);
+      identityDeviceId = deviceId;
+    },
+    saveSettingDeviceId: async (deviceId) => {
+      await settings.update('deviceId', deviceId, vscode.ConfigurationTarget.Global);
+    },
+    saveStoredDeviceKey: async (deviceKey) => {
+      await secrets.store(DEVICE_KEY_SECRET, deviceKey);
+    },
+    register: registerDevice,
+    defaultLabel: () => defaultDeviceLabel(hostname()),
+    promptDeviceId: async () => {
+      const id = await vscode.window.showInputBox({
+        title: 'Muse Bridge: device id',
+        prompt: 'Device id issued by the relay when this device was created',
+        validateInput: (v) => (v.trim() ? undefined : 'Device id is required'),
+        ignoreFocusOut: true,
+      });
+      return id?.trim() ? id.trim() : undefined;
+    },
+    promptDeviceKey: async () => {
+      const key = await vscode.window.showInputBox({
+        title: 'Muse Bridge: device key',
+        prompt: 'Device key shown once by the relay at device creation (stored in SecretStorage)',
+        password: true,
+        validateInput: (v) => (v.trim() ? undefined : 'Device key is required'),
+        ignoreFocusOut: true,
+      });
+      return key?.trim() ? key.trim() : undefined;
+    },
+    onRegistered: (deviceId) => {
+      identityDeviceId = deviceId;
+      deviceStatus = 'pending';
+      setStatus('pending', `Device ${deviceId} registered — waiting for approval`);
+      log(
+        `registered device ${deviceId} with relay ${readConfig().relayUrl}; waiting for approval`,
+      );
+      notifyPanel(
+        `Device ${deviceId} was created automatically and is waiting for approval. ` +
+          'The relay owner can approve it in the admin console (or ask Muse to approve it); ' +
+          'this VS Code connects automatically once approved.',
+        'info',
+        true,
+      );
+      startPendingPoll();
+    },
+    onRegistrationFailed: (detail) => {
+      notifyPanel(`Muse Bridge: registration failed${detail}`, 'error', true);
+      log(`device registration failed${detail}`);
+    },
+  };
 }
 
 /**
- * Self-registration pairing: generate this machine's device identity,
- * keep id + key in SecretStorage, and register only the key's SHA-256
- * hash with the relay. The device starts 'pending' there;
- * pollDeviceStatus watches for the owner's approval and connects as
- * soon as it lands.
+ * Resolve a usable identity for connecting / submitting.
+ *
+ * The default flow never asks for a device id or key: with a complete
+ * identity stored it is returned as-is; with none, a user-initiated
+ * (`interactive`) call silently generates + registers one and reports
+ * "not yet" — the device is pending approval (deviceStatus tracks it)
+ * and connects on its own once approved. Background calls never
+ * register as a side effect. The only prompting pairing path is the
+ * Advanced command (useExistingKey below).
  */
-async function registerNewIdentity(relayUrl: string): Promise<void> {
-  const identity = generateIdentity();
-  const label = await vscode.window.showInputBox({
-    title: 'Muse Bridge: name this device',
-    prompt: 'Label shown in the relay admin console so the owner recognises this machine',
-    value: defaultDeviceLabel(hostname()),
-    validateInput: (v) => (v.trim() ? undefined : 'Label is required'),
-    ignoreFocusOut: true,
+async function ensureConfigured(interactive: boolean): Promise<{ cfg: BridgeConfig; deviceKey: string } | undefined> {
+  const base = readConfig();
+  const result = await ensurePairing(createPairingHost(), base.relayUrl, {
+    autoGenerate: interactive,
   });
-  if (!label) return;
-  const outcome = await registerDevice(
-    relayUrl,
-    identity.deviceId,
-    label.trim(),
-    hashDeviceKey(identity.deviceKey),
-  );
-  if (!outcome.ok) {
-    const where =
-      outcome.httpStatus !== undefined
-        ? ` (${outcome.httpStatus}: ${outcome.error})`
-        : ` (${outcome.error})`;
-    notifyPanel(`Muse Bridge: registration failed${where}`, 'error', true);
-    log(`device registration failed${where}`);
-    return;
-  }
-  await secrets.store(DEVICE_ID_SECRET, identity.deviceId);
-  await secrets.store(DEVICE_KEY_SECRET, identity.deviceKey);
-  identityDeviceId = identity.deviceId;
-  deviceStatus = 'pending';
-  setStatus('pending', `Device ${identity.deviceId} registered — waiting for approval`);
-  log(`registered device ${identity.deviceId} with relay ${relayUrl}; waiting for approval`);
-  notifyPanel(
-    `Device ${identity.deviceId} is registered and waiting for approval. ` +
-      'The relay owner can approve it in the admin console (or ask Muse to approve it); ' +
-      'this VS Code connects automatically once approved.',
-    'info',
-    true,
-  );
-  startPendingPoll();
+  if (result.kind !== 'ready') return undefined;
+  return { cfg: { ...base, deviceId: result.deviceId }, deviceKey: result.deviceKey };
+}
+
+/**
+ * "Muse Bridge: Use Existing Device Key (Advanced)" — the legacy
+ * pairing path for admin-provisioned devices, deliberately invoked
+ * only. Runs the id/key prompts for whatever is missing, then
+ * connects with the completed identity.
+ */
+async function useExistingKey(): Promise<void> {
+  const result = await pairWithExistingKey(createPairingHost());
+  if (result.kind === 'ready') void connect();
+  else if (deviceStatus !== 'pending') setStatus('not-configured');
 }
 
 function startPendingPoll(): void {
@@ -350,7 +315,7 @@ async function connect(): Promise<void> {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   const ensured = await ensureConfigured(false);
   if (!ensured) {
-    setStatus('not-configured', 'Set museBridge.relayUrl / museBridge.deviceId and a device key first (run "Muse Bridge: Connect / Reconnect").');
+    setStatus('not-configured', 'Not paired yet — run "Muse Bridge: Connect / Reconnect" and this VS Code will create its own device identity automatically.');
     return;
   }
   const { cfg, deviceKey } = ensured;
@@ -530,7 +495,8 @@ async function submitAndWatch(
 async function sendTask(): Promise<void> {
   const ensured = await ensureConfigured(true);
   if (!ensured) {
-    setStatus('not-configured');
+    // A just-registered device is pending approval, not unconfigured.
+    if (deviceStatus !== 'pending') setStatus('not-configured');
     return;
   }
   const { cfg, deviceKey } = ensured;
@@ -598,7 +564,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!ensured) {
         return {
           ok: false,
-          error: 'Muse Bridge is not configured yet — run "Muse Bridge: Connect / Reconnect" first to finish pairing.',
+          error:
+            deviceStatus === 'pending'
+              ? 'This device was created automatically and is waiting for approval — the relay owner approves it in the admin console (or asks Muse to), and it then connects on its own.'
+              : 'Muse Bridge is not paired yet — run "Muse Bridge: Connect / Reconnect" first; this VS Code creates its own device identity automatically, there is no code to enter.',
         };
       }
       const outcome = await submitAndWatch(ensured.cfg, ensured.deviceKey, instruction);
@@ -635,6 +604,7 @@ export function activate(context: vscode.ExtensionContext): void {
       else if (deviceStatus !== 'pending') setStatus('not-configured');
     }),
     vscode.commands.registerCommand('museBridge.disconnect', () => disconnect()),
+    vscode.commands.registerCommand('museBridge.useExistingKey', () => void useExistingKey()),
     vscode.commands.registerCommand('museBridge.resetIdentity', () => void resetIdentity()),
     vscode.commands.registerCommand('museBridge.showLog', () => output.show()),
     vscode.window.onDidChangeActiveTextEditor(() => void panel?.refresh()),

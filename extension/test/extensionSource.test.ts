@@ -27,6 +27,27 @@ test('extension.ts raises no toast notifications', () => {
   assert.deepEqual(occurrences('withProgress('), [], 'no progress notifications');
 });
 
+test('the default flow offers no pairing choice — no quick pick anywhere', () => {
+  assert.deepEqual(
+    occurrences('showQuickPick('),
+    [],
+    'the generate-vs-paste quick pick is gone; the default flow just generates',
+  );
+});
+
+test('the legacy paste path exists only as the Advanced command', () => {
+  assert.ok(
+    source.includes("registerCommand('museBridge.useExistingKey'"),
+    'the Advanced command is registered',
+  );
+  const pkg = JSON.parse(
+    readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8'),
+  ) as { contributes: { commands: Array<{ command: string; title: string }> } };
+  const cmd = pkg.contributes.commands.find((c) => c.command === 'museBridge.useExistingKey');
+  assert.ok(cmd, 'the Advanced command is contributed in package.json');
+  assert.equal(cmd.title, 'Muse Bridge: Use Existing Device Key (Advanced)');
+});
+
 test('the only showWarningMessage is the modal resetIdentity confirmation', () => {
   const hits = occurrences('showWarningMessage(');
   assert.equal(hits.length, 1, 'exactly one warning dialog remains');
