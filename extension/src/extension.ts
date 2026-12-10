@@ -11,6 +11,8 @@ import * as vscode from 'vscode';
 import WebSocket from 'ws';
 import { dispatchTool } from './tools';
 import { resolveWorkspacePath } from './pathGuard';
+import { getTask, listOwnTasks, submitTask } from './relayClient';
+import { PanelProvider } from './panel';
 
 const DEVICE_KEY_SECRET = 'museBridge.deviceKey';
 const TASK_POLL_INTERVAL_MS = 5_000;
@@ -33,6 +35,7 @@ let manualDisconnect = false;
 let reconnectTimer: NodeJS.Timeout | undefined;
 let reconnectDelayMs = 1_000;
 let secrets: vscode.SecretStorage;
+let panel: PanelProvider | undefined;
 
 function log(line: string): void {
   output.appendLine(`[${new Date().toISOString()}] ${line}`);
@@ -63,6 +66,7 @@ function setStatus(next: ConnState, detail?: string): void {
   statusBar.text = labels[next];
   statusBar.tooltip = detail ?? `Muse Bridge relay connection: ${next}`;
   statusBar.show();
+  void panel?.refresh();
 }
 
 /** Short, content-light summary of tool args for the audit log. */
@@ -226,6 +230,65 @@ function disconnect(): void {
   log('disconnected manually');
 }
 
+/** Active-file / selection context attached to every submitted task. */
+function buildTaskContext(): Record<string, unknown> {
+  const context: Record<string, unknown> = {};
+  const editor = vscode.window.activeTextEditor;
+  if (editor && editor.document.uri.scheme === 'file') {
+    const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    try {
+      context.active_file = resolveWorkspacePath(roots, editor.document.uri.fsPath).relativePath;
+    } catch {
+      context.active_file = editor.document.uri.fsPath;
+    }
+    if (!editor.selection.isEmpty) {
+      context.selection = editor.document.getText(editor.selection).slice(0, SELECTION_CONTEXT_CAP);
+    }
+  }
+  return context;
+}
+
+/** Poll a submitted task and toast its outcome (shared by command + panel). */
+async function watchTaskResult(cfg: BridgeConfig, deviceKey: string, taskId: string): Promise<void> {
+  for (let round = 0; round < TASK_POLL_MAX_ROUNDS; round++) {
+    await new Promise((r) => setTimeout(r, TASK_POLL_INTERVAL_MS));
+    const task = await getTask(cfg.relayUrl, deviceKey, taskId);
+    if (!task) continue;
+    const status = String(task.status ?? '');
+    if (status === 'done' || status === 'failed') {
+      const summary = String(task.result?.summary ?? '');
+      log(`task ${taskId} ${status}: ${summary}`);
+      if (status === 'done') {
+        void vscode.window.showInformationMessage(`Muse finished your task: ${summary}`);
+      } else {
+        void vscode.window.showWarningMessage(`Muse could not finish your task: ${summary}`);
+      }
+      void panel?.refresh();
+      return;
+    }
+  }
+  log(`task ${taskId}: still pending after polling window`);
+  void vscode.window.showWarningMessage('Muse Bridge: task is still pending — check the Muse Bridge log later for its result.');
+}
+
+/**
+ * The one task-submission path, used by the command and the sidebar
+ * panel alike. Returns the relay outcome so each surface can present
+ * failures in its own way.
+ */
+async function submitAndWatch(
+  cfg: BridgeConfig,
+  deviceKey: string,
+  instruction: string,
+): Promise<{ ok: true; taskId: string } | { ok: false; httpStatus?: number; error: string }> {
+  const outcome = await submitTask(cfg.relayUrl, deviceKey, instruction, buildTaskContext());
+  if (!outcome.ok) return outcome;
+  log(`task submitted: ${outcome.taskId}`);
+  void vscode.window.showInformationMessage('Muse Bridge: task sent to Muse — waiting for the result…');
+  void watchTaskResult(cfg, deviceKey, outcome.taskId);
+  return { ok: true, taskId: outcome.taskId };
+}
+
 async function sendTask(): Promise<void> {
   const ensured = await ensureConfigured(true);
   if (!ensured) {
@@ -241,67 +304,15 @@ async function sendTask(): Promise<void> {
   });
   if (!instruction) return;
 
-  const context: Record<string, unknown> = {};
-  const editor = vscode.window.activeTextEditor;
-  if (editor && editor.document.uri.scheme === 'file') {
-    const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-    try {
-      context.active_file = resolveWorkspacePath(roots, editor.document.uri.fsPath).relativePath;
-    } catch {
-      context.active_file = editor.document.uri.fsPath;
-    }
-    if (!editor.selection.isEmpty) {
-      context.selection = editor.document.getText(editor.selection).slice(0, SELECTION_CONTEXT_CAP);
+  const outcome = await submitAndWatch(cfg, deviceKey, instruction);
+  if (!outcome.ok) {
+    if (outcome.httpStatus !== undefined) {
+      void vscode.window.showErrorMessage(`Muse Bridge: relay rejected the task (${outcome.httpStatus}: ${outcome.error})`);
+      log(`task submit failed: ${outcome.httpStatus} ${outcome.error}`);
+    } else {
+      void vscode.window.showErrorMessage(`Muse Bridge: could not reach the relay (${outcome.error})`);
     }
   }
-
-  const headers = { Authorization: `Bearer ${deviceKey}`, 'content-type': 'application/json' };
-  let taskId: string;
-  try {
-    const res = await fetch(`${cfg.relayUrl}/v1/tasks`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ instruction, context }),
-    });
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
-      void vscode.window.showErrorMessage(`Muse Bridge: relay rejected the task (${res.status}: ${String(body.error ?? 'unknown error')})`);
-      log(`task submit failed: ${res.status} ${String(body.error ?? '')}`);
-      return;
-    }
-    taskId = String(body.id);
-  } catch (err) {
-    void vscode.window.showErrorMessage(`Muse Bridge: could not reach the relay (${err instanceof Error ? err.message : String(err)})`);
-    return;
-  }
-  log(`task submitted: ${taskId}`);
-  void vscode.window.showInformationMessage('Muse Bridge: task sent to Muse — waiting for the result…');
-
-  for (let round = 0; round < TASK_POLL_MAX_ROUNDS; round++) {
-    await new Promise((r) => setTimeout(r, TASK_POLL_INTERVAL_MS));
-    let task: Record<string, unknown>;
-    try {
-      const res = await fetch(`${cfg.relayUrl}/v1/tasks/${encodeURIComponent(taskId)}`, { headers });
-      if (!res.ok) continue;
-      task = (await res.json()) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    const status = String(task.status ?? '');
-    if (status === 'done' || status === 'failed') {
-      const result = (task.result ?? {}) as Record<string, unknown>;
-      const summary = String(result.summary ?? '');
-      log(`task ${taskId} ${status}: ${summary}`);
-      if (status === 'done') {
-        void vscode.window.showInformationMessage(`Muse finished your task: ${summary}`);
-      } else {
-        void vscode.window.showWarningMessage(`Muse could not finish your task: ${summary}`);
-      }
-      return;
-    }
-  }
-  log(`task ${taskId}: still pending after polling window`);
-  void vscode.window.showWarningMessage('Muse Bridge: task is still pending — check the Muse Bridge log later for its result.');
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -310,6 +321,45 @@ export function activate(context: vscode.ExtensionContext): void {
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
   statusBar.command = 'museBridge.connect';
   context.subscriptions.push(output, statusBar);
+
+  panel = new PanelProvider({
+    getSnapshot: () => {
+      const cfg = readConfig();
+      return {
+        connState: state,
+        configured: Boolean(cfg.relayUrl && cfg.deviceId),
+        deviceId: cfg.deviceId,
+        relayUrl: cfg.relayUrl,
+      };
+    },
+    sendInstruction: async (instruction) => {
+      const ensured = await ensureConfigured(true);
+      if (!ensured) {
+        return {
+          ok: false,
+          error: 'Muse Bridge is not configured yet — run "Muse Bridge: Connect / Reconnect" first to finish pairing.',
+        };
+      }
+      const outcome = await submitAndWatch(ensured.cfg, ensured.deviceKey, instruction);
+      if (outcome.ok) return { ok: true };
+      return {
+        ok: false,
+        error:
+          outcome.httpStatus !== undefined
+            ? `Relay rejected the task (${outcome.httpStatus}: ${outcome.error})`
+            : `Could not reach the relay (${outcome.error})`,
+      };
+    },
+    listTasks: async () => {
+      const ensured = await ensureConfigured(false);
+      if (!ensured) return undefined;
+      return listOwnTasks(ensured.cfg.relayUrl, ensured.deviceKey);
+    },
+  });
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(PanelProvider.viewId, panel),
+    { dispose: () => { panel = undefined; } },
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand('museBridge.sendTask', () => void sendTask()),

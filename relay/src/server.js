@@ -271,17 +271,31 @@ export function createRelay(config = {}) {
     }
 
     if (method === 'GET' && path === '/v1/tasks') {
-      // Admin-only task listing for the operator console: every task,
-      // newest first. ?limit= caps the result (default 50, max 200).
-      if (!authAdmin(req)) return sendJson(res, 403, { error: 'forbidden' });
-      recycleStaleClaims();
-      const parsed = Number.parseInt(url.searchParams.get('limit') || '', 10);
-      const limit = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 200) : 50;
-      const tasks = store
-        .listTasks()
-        .sort((a, b) => b.created_at.localeCompare(a.created_at))
-        .slice(0, limit);
-      return sendJson(res, 200, { tasks });
+      // Task listing, two scopes (see PROTOCOL.md):
+      // - admin token: every task, newest first, for the operator
+      //   console. ?limit= caps the result (default 50, max 200).
+      // - device key: only that device's own tasks, newest first,
+      //   for the extension's task-history panel.
+      // Any other credential is rejected.
+      if (authAdmin(req)) {
+        recycleStaleClaims();
+        const parsed = Number.parseInt(url.searchParams.get('limit') || '', 10);
+        const limit = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 200) : 50;
+        const tasks = store
+          .listTasks()
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))
+          .slice(0, limit);
+        return sendJson(res, 200, { tasks });
+      }
+      const device = authDevice(req);
+      if (device) {
+        const tasks = store
+          .listTasks()
+          .filter((t) => t.device_id === device.id)
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        return sendJson(res, 200, { tasks });
+      }
+      return sendJson(res, 403, { error: 'forbidden' });
     }
 
     if (method === 'GET' && path === '/v1/inbox') {

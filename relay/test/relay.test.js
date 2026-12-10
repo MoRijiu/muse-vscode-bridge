@@ -157,6 +157,26 @@ test('task flow: device submits, muse claims once, result lands', async () => {
   assert.equal(fetched.data.status, 'done');
 });
 
+test('device lists only its own tasks, newest first', async () => {
+  const mine = await api('GET', '/v1/tasks', { token: deviceKey });
+  assert.equal(mine.status, 200);
+  assert.ok(Array.isArray(mine.data.tasks));
+  assert.ok(mine.data.tasks.length >= 1);
+  assert.ok(mine.data.tasks.every((t) => t.device_id === deviceId));
+
+  // A second device sees none of the first device's tasks.
+  const other = await api('POST', '/v1/devices', { token: ADMIN, body: { label: 'other' } });
+  const others = await api('GET', '/v1/tasks', { token: other.data.device_key });
+  assert.equal(others.status, 200);
+  assert.equal(others.data.tasks.length, 0);
+
+  // The Muse scope may not enumerate tasks at all.
+  const museList = await api('GET', '/v1/tasks', { token: MUSE });
+  assert.equal(museList.status, 403);
+  const noToken = await api('GET', '/v1/tasks');
+  assert.equal(noToken.status, 403);
+});
+
 async function raw(path) {
   const res = await fetch(`${base}${path}`);
   return { status: res.status, type: res.headers.get('content-type') || '', text: await res.text() };
@@ -205,6 +225,7 @@ test('admin task listing: admin only, newest first, limit honoured', async () =>
   assert.equal(limited.status, 200);
   assert.equal(limited.data.tasks.length, 1);
   assert.equal(limited.data.tasks[0].id, created.data.id);
+
 });
 
 test('revoked device can no longer connect or submit', async () => {

@@ -47,9 +47,12 @@ endpoint keeps its existing auth.
   `{ "status": "done" | "failed", "summary": "…" }` → final state.
 - `GET /v1/tasks/:id` (device key of the owning device, or Muse token)
   → current task state, so the extension can notify the user.
-- `GET /v1/tasks` (admin token only) → all tasks, newest first;
-  `?limit=` caps the list (default 50, max 200). Backs the operator
-  console; no other scope may enumerate tasks.
+- `GET /v1/tasks` (admin token) → `{ "tasks": [task, …] }`, all tasks,
+  newest first; `?limit=` caps the list (default 50, max 200). Backs the
+  operator console.
+- `GET /v1/tasks` (device key) → `{ "tasks": [task, …] }`, only the tasks
+  owned by the authenticated device, newest first. Powers the extension's
+  task-history panel. Other scopes are rejected with 403.
 
 Task object:
 ```json

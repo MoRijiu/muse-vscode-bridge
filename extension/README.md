@@ -71,6 +71,15 @@ current selection, if any). Your Muse picks it up from there; the
 extension polls the task and pops a notification with the result
 summary when it finishes.
 
+## Sidebar panel
+
+The **Muse Bridge** activity-bar icon opens a **Tasks** panel with the
+connection status and device, a task composer (same submission path and
+active-file context as the command), and this device's task history —
+status plus Muse's result summary — refreshed automatically while the
+panel is visible. The webview is a pure renderer: all relay traffic and
+the device key stay in the extension host.
+
 ## Security notes
 
 - The extension only dials **out** (WebSocket to the relay); nothing
