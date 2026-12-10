@@ -21,6 +21,19 @@ function occurrences(needle: string): number[] {
   return hits;
 }
 
+test('every %key% in package.json resolves in both nls files', () => {
+  const root = join(__dirname, '..', '..');
+  const pkgText = readFileSync(join(root, 'package.json'), 'utf8');
+  const keys = new Set([...pkgText.matchAll(/%([A-Za-z0-9.]+)%/g)].map((m) => m[1]));
+  assert.ok(keys.size > 0, 'package.json uses localised string references');
+  for (const file of ['package.nls.json', 'package.nls.zh-cn.json']) {
+    const nls = JSON.parse(readFileSync(join(root, file), 'utf8')) as Record<string, string>;
+    for (const key of keys) {
+      assert.ok(nls[key], `${file} is missing a value for %${key}%`);
+    }
+  }
+});
+
 test('extension.ts raises no toast notifications', () => {
   assert.deepEqual(occurrences('showInformationMessage('), [], 'info toasts are gone');
   assert.deepEqual(occurrences('showErrorMessage('), [], 'error toasts are gone');
@@ -45,7 +58,20 @@ test('the legacy paste path exists only as the Advanced command', () => {
   ) as { contributes: { commands: Array<{ command: string; title: string }> } };
   const cmd = pkg.contributes.commands.find((c) => c.command === 'museBridge.useExistingKey');
   assert.ok(cmd, 'the Advanced command is contributed in package.json');
-  assert.equal(cmd.title, 'Muse Bridge: Use Existing Device Key (Advanced)');
+  // Listing strings are localised: package.json carries a %key%
+  // reference and the nls files resolve it in both languages.
+  assert.equal(cmd.title, '%command.useExistingKey.title%');
+  const nlsEn = JSON.parse(
+    readFileSync(join(__dirname, '..', '..', 'package.nls.json'), 'utf8'),
+  ) as Record<string, string>;
+  assert.equal(
+    nlsEn['command.useExistingKey.title'],
+    'Muse Bridge: Use Existing Device Key (Advanced)',
+  );
+  const nlsZh = JSON.parse(
+    readFileSync(join(__dirname, '..', '..', 'package.nls.zh-cn.json'), 'utf8'),
+  ) as Record<string, string>;
+  assert.ok(nlsZh['command.useExistingKey.title'], 'zh-cn title exists for the Advanced command');
 });
 
 test('the only showWarningMessage is the modal resetIdentity confirmation', () => {
