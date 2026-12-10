@@ -20,6 +20,7 @@ import {
   clampComposerHeight,
   dragComposerHeight,
   finalCardTexts,
+  flowSequenceIntact,
   formatElapsed,
   nextCodeWrap,
   parseInline,
@@ -926,6 +927,21 @@ test('isNearBottom honours the threshold', () => {
   assert.equal(isNearBottom({ scrollTop: 500, scrollHeight: 1000, clientHeight: 400 }, 10), false);
 });
 
+test('flowSequenceIntact matches only the exact tail sequence', () => {
+  const a = {}, b = {}, c = {}, notice = {};
+  // The managed flow sits at the END of the child list; anything
+  // before it (the notice element) is ignored.
+  assert.equal(flowSequenceIntact([notice, a, b, c], [a, b, c]), true);
+  assert.equal(flowSequenceIntact([a, b, c], [a, b, c]), true);
+  assert.equal(flowSequenceIntact([], []), true);
+  // Wrong order, a missing node, or an extra trailing node all
+  // break the sequence (placement must then run).
+  assert.equal(flowSequenceIntact([notice, a, c, b], [a, b, c]), false);
+  assert.equal(flowSequenceIntact([notice, a, b], [a, b, c]), false);
+  assert.equal(flowSequenceIntact([a, b, c, notice], [a, b, c]), false);
+  assert.equal(flowSequenceIntact([a, b], [a, b, c]), false);
+});
+
 test('toConversationOrder reverses without mutating the input', () => {
   const items = prepareTaskItems([
     { id: 'old', instruction: 'a', status: 'done', created_at: '2026-12-10T01:00:00Z' },
@@ -1447,9 +1463,60 @@ test('v0.6.3: the composer carries the approval-mode selector and the new-conver
   // Changing it posts the mode to the host (which persists the setting).
   assert.ok(html.includes("type: 'setWriteApproval', mode: approvalSelect.value"), 'the selector reports changes');
   assert.ok(html.includes('state.writeApproval'), 'the selector mirrors the state push');
-  // New conversation button.
+  // New conversation button (moved to the header toolbar in v0.6.4).
   assert.ok(html.includes('id="newConvoBtn"'), 'the new-conversation button exists');
   assert.ok(html.includes("postMessage({ type: 'newConversation' })"), 'the button posts the reset');
+});
+
+test('v0.6.4: the composer footer is decluttered — one-line row, caption hint, header new-conversation', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // The footer action row never wraps, so it stays one line tall.
+  assert.match(html, /\.composer-row \{[^}]*flex-wrap: nowrap/, 'the action row is nowrap');
+  // The key hint is a caption line of its own UNDER the composer
+  // box (after the send button in document order), single-line CSS.
+  const hintAt = html.indexOf('class="composer-hint"');
+  assert.ok(hintAt > html.indexOf('id="sendBtn"'), 'the hint caption sits below the composer box');
+  assert.ok(html.includes('Enter 发送 · Shift+Enter 换行'), 'the hint text is kept');
+  assert.match(html, /\.composer-hint \{[^}]*white-space: nowrap/, 'the hint can never wrap');
+  // 新对话 is an icon button in the header toolbar (before <main>),
+  // not a text button in the footer.
+  const btnAt = html.indexOf('id="newConvoBtn"');
+  assert.ok(btnAt > -1 && btnAt < html.indexOf('<main'), 'the new-conversation button lives in the header');
+  assert.ok(html.includes('class="icon-btn" id="newConvoBtn"'), 'it is an icon button');
+  assert.ok(html.includes('新对话 · New conversation'), 'its tooltip is bilingual');
+  assert.ok(!html.includes('class="text-btn"'), 'the footer text button is gone');
+  // The context chip truncates instead of squeezing the others.
+  assert.match(html, /\.chip \{[^}]*text-overflow: ellipsis/, 'the chip ellipsises');
+  assert.match(html, /\.chip \{[^}]*min-width: 0/, 'the chip may shrink');
+});
+
+test('v0.6.4: expanding a diff never scrolls the message list to the top', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // Placement is guarded: renders place the flow through
+  // placeChildren, which is a no-op when the sequence is intact —
+  // no appendChild churn of the scroll container's children.
+  assert.ok(html.includes('function placeChildren(parent, expected)'), 'the guarded placer exists');
+  assert.ok(html.includes('if (flowIntact(parent, expected)) return;'), 'intact sequences are left untouched');
+  assert.ok(html.includes('placeChildren(stream, [...turnRoots, confirmBox, changeBox])'), 'render places the flow through the guard');
+  assert.ok(html.includes('placeChildren(confirmBox, updateConfirmations('), 'confirmation cards are placed through the guard');
+  assert.ok(html.includes('placeChildren(changeBox, updateChanges('), 'change entries are placed through the guard');
+  // A state push restores the reader's exact scroll position; the
+  // only push-driven scroll is the stick-to-bottom for a reader
+  // who is already at the bottom.
+  assert.ok(html.includes('const prevScrollTop = stream.scrollTop;'), 'render captures the scroll position');
+  assert.ok(html.includes('stream.scrollTop = prevScrollTop;'), 'render restores it for readers in history');
+  // The expand/collapse toggle itself works in place and pins the
+  // clicked entry: it must not re-render the list, must not reset
+  // the scroll position, and must not smooth-scroll anywhere.
+  const start = html.indexOf('function createChangeRec');
+  const end = html.indexOf('function updateChanges');
+  assert.ok(start > -1 && end > start, 'the change-entry region is found');
+  const region = html.slice(start, end);
+  assert.ok(region.includes('headTopBefore'), 'the toggle records the entry position first');
+  assert.ok(region.includes('stream.scrollTop +='), 'the toggle only corrects by the measured delta');
+  assert.ok(!region.includes('scrollTo('), 'the toggle never scrolls the list');
+  assert.ok(!region.includes('scrollTop ='), 'the toggle never assigns a scroll position');
+  assert.ok(!region.includes('render(state'), 'the toggle never triggers a full render');
 });
 
 test('v0.6.3: the panel draws its own write confirmation — diff viewer, buttons, no native modal', () => {
@@ -1457,12 +1524,12 @@ test('v0.6.3: the panel draws its own write confirmation — diff viewer, button
   // Confirmation cards render from the state payload and post the
   // decision back; the shared diff viewer draws both them and the
   // change-log entries.
-  assert.ok(html.includes('renderConfirmations(state.confirmations'), 'cards render from state');
+  assert.ok(html.includes('updateConfirmations(state.confirmations'), 'cards render from state');
   assert.ok(html.includes("type: 'writeDecision', id: c.id, decision: 'approved'"), 'approve posts the decision');
   assert.ok(html.includes("type: 'writeDecision', id: c.id, decision: 'rejected'"), 'reject posts the decision');
   assert.ok(html.includes('function renderDiff(diff)'), 'the diff viewer exists');
   assert.ok(html.includes('diff-line '), 'diff lines carry their kind class');
-  assert.ok(html.includes('renderChanges(state.changes'), 'the change log renders from state');
+  assert.ok(html.includes('updateChanges(state.changes'), 'the change log renders from state');
   assert.ok(html.includes('change-tag'), 'change entries carry the 变更 tag');
   // Decided cards collapse to their one-line outcome.
   assert.ok(html.includes('已批准写入'), 'approved outcome line');

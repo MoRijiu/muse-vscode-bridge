@@ -33,9 +33,10 @@
 // plus 批准/拒绝 buttons — and every applied write (either mode)
 // leaves a compact 变更 entry in the session change log, expandable
 // into the same diff viewer. The composer footer carries the
-// approval-mode selector and the 「新对话」 button. All of it is the
-// panel's own UI: no native modal dialogs anywhere in the write
-// flow.
+// approval-mode selector; the 「新对话」 button sits in the header
+// toolbar (v0.6.4 — the footer row was too crowded with it). All of
+// it is the panel's own UI: no native modal dialogs anywhere in
+// the write flow.
 //
 // Security rules baked in here:
 // - The document carries a strict CSP: scripts run only with the
@@ -1048,6 +1049,30 @@ export function isNearBottom(
   return metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight <= thresholdPx;
 }
 
+/**
+ * True when the LAST `expected.length` entries of `children` are
+ * exactly `expected`, in order. The webview mirrors this check
+ * (flowIntact) before placing the managed flow nodes — turn roots,
+ * the confirmation box, the change box — on every state push: when
+ * the sequence is already intact, render must not touch the nodes
+ * at all. Re-appending a node MOVES it (detach + re-insert), and
+ * churning the scroll container's children that way detaches
+ * Chromium's scroll anchor, which used to reset the message list's
+ * scroll position to the very top — visibly, right after the user
+ * expanded a diff in a change entry and the next poll landed.
+ */
+export function flowSequenceIntact(
+  children: readonly unknown[],
+  expected: readonly unknown[],
+): boolean {
+  const start = children.length - expected.length;
+  if (start < 0) return false;
+  for (let i = 0; i < expected.length; i++) {
+    if (children[start + i] !== expected[i]) return false;
+  }
+  return true;
+}
+
 /** Human label for a connection state, shared by host and webview. */
 export function connStateLabel(state: string): string {
   switch (state) {
@@ -1074,6 +1099,7 @@ const ICON_POWER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 const ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
 const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const ICON_CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+const ICON_NEW_CHAT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>';
 
 export function buildPanelHtml(nonce: string, cspSource: string): string {
   return `<!DOCTYPE html>
@@ -1215,16 +1241,22 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .drag-handle::after { content: ''; width: 36px; height: 3px; border-radius: 999px; background: var(--vscode-descriptionForeground); opacity: 0.35; transition: opacity 0.15s ease; }
   .drag-handle:hover::after, .drag-handle.dragging::after { opacity: 0.85; }
   .composer textarea:focus { outline: none; }
-  .composer-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; flex-wrap: wrap; }
-  .chip { font-size: 0.85em; color: var(--vscode-descriptionForeground); background: rgba(128,128,128,0.16); border-radius: 999px; padding: 1px 8px; max-width: 52%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .composer-row .hint { color: var(--vscode-descriptionForeground); font-size: 0.8em; flex: 1; text-align: right; }
+  /* The footer action row is exactly one line tall (v0.6.4): it
+     never wraps — the context chip shrinks with an ellipsis, the
+     selector and the send button are fixed-size. The key hint and
+     the new-conversation button moved out (caption line below the
+     composer box / header toolbar) so nothing competes for this
+     row's width any more. */
+  .composer-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; flex-wrap: nowrap; }
+  .chip { font-size: 0.85em; color: var(--vscode-descriptionForeground); background: rgba(128,128,128,0.16); border-radius: 999px; padding: 1px 8px; max-width: 52%; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The key hint on its own slim caption line under the composer
+     box: single line, never wraps, never inflates the action row. */
+  .composer-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; color: var(--vscode-descriptionForeground); font-size: 0.78em; padding: 4px 4px 0; }
   /* Write-approval mode selector (Codex-style, in the composer
      footer): 批准写入 confirms every change in a panel card first,
      自动写入 applies immediately and leaves the review to the
      change log. It writes the museBridge.writeApproval setting. */
   .approval-select { font: inherit; font-size: 0.85em; color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); background: var(--vscode-dropdown-background, var(--vscode-input-background)); border: 1px solid var(--vscode-dropdown-border, rgba(128,128,128,0.4)); border-radius: 6px; padding: 2px 4px; cursor: pointer; flex: none; }
-  .text-btn { font: inherit; font-size: 0.85em; background: transparent; border: 1px solid var(--vscode-dropdown-border, rgba(128,128,128,0.4)); color: var(--vscode-foreground); border-radius: 6px; padding: 2px 8px; cursor: pointer; flex: none; }
-  .text-btn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,0.2)); }
   /* Write confirmation cards: the in-panel replacement for the old
      native modal. A pending card shows the full diff viewer and the
      批准/拒绝 buttons; once decided it collapses to one outcome
@@ -1289,6 +1321,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     <span class="spacer"></span>
     <button class="icon-btn" id="copyAllBtn" title="Copy conversation"><span class="btn-label">${ICON_COPY}</span></button>
     <button class="icon-btn" id="refreshBtn" title="Refresh">${ICON_REFRESH}</button>
+    <button class="icon-btn" id="newConvoBtn" title="新对话 · New conversation — 之后发送的消息不再携带之前的对话上下文 · Later messages start with an empty history">${ICON_NEW_CHAT}</button>
     <button class="icon-btn" id="settingsBtn" title="Muse Bridge settings">${ICON_GEAR}</button>
     <button class="icon-btn" id="toggleBtn" title="Connect">${ICON_POWER}</button>
   </header>
@@ -1309,11 +1342,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
           <option value="ask">批准写入</option>
           <option value="auto">自动写入</option>
         </select>
-        <button class="text-btn" id="newConvoBtn" title="开始新对话：之后发送的消息不再携带之前的对话上下文">新对话</button>
-        <span class="hint">Enter 发送 · Shift+Enter 换行</span>
         <button class="send-btn" id="sendBtn" title="Send to Muse" disabled>${ICON_SEND}</button>
       </div>
     </div>
+    <div class="composer-hint">Enter 发送 · Shift+Enter 换行</div>
     <div class="error" id="error"></div>
   </footer>
 
@@ -2010,6 +2042,35 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     return WRITE_TOOL_LABELS[tool] || tool || '写入';
   }
 
+  // --- Flow placement --------------------------------------------------
+  // Mirror of flowSequenceIntact in the host's panelView.ts: true
+  // when parent's last children already ARE the expected ones, in
+  // order.
+  function flowIntact(parent, expected) {
+    const kids = parent.children;
+    const start = kids.length - expected.length;
+    if (start < 0) return false;
+    for (let i = 0; i < expected.length; i++) {
+      if (kids[start + i] !== expected[i]) return false;
+    }
+    return true;
+  }
+
+  // Append the expected nodes under parent in order — but only
+  // when they are not already exactly there. State pushes land
+  // every poll
+  // (2s/5s), so steady-state renders call this constantly; a plain
+  // appendChild would MOVE every node on every push, and churning
+  // the scroll container's children detaches Chromium's scroll
+  // anchor — the message list then lost its scroll position and
+  // fell back to the very top (e.g. right after the user expanded
+  // a diff in a change entry). When the sequence is intact the
+  // nodes are left completely untouched.
+  function placeChildren(parent, expected) {
+    if (flowIntact(parent, expected)) return;
+    for (const node of expected) parent.appendChild(node);
+  }
+
   // --- Write confirmation cards --------------------------------------
   // In ask mode a write tool call parks here as a card: file + tool,
   // the full diff viewer, and 批准/拒绝 buttons that post the
@@ -2085,8 +2146,14 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     rec.outcomeEl.style.display = '';
   }
 
-  function renderConfirmations(list) {
+  // Reconcile the confirmation records with the given list
+  // (create/update/remove, all in place) and return the card roots
+  // in order. Placement is the caller's job (placeChildren in
+  // render), so a steady-state push never moves a node it does
+  // not have to.
+  function updateConfirmations(list) {
     const seen = new Set();
+    const roots = [];
     for (const c of list || []) {
       seen.add(c.id);
       let rec = confirmRecs.get(c.id);
@@ -2095,7 +2162,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         confirmRecs.set(c.id, rec);
       }
       updateConfirmRec(rec, c);
-      confirmBox.appendChild(rec.root);
+      roots.push(rec.root);
     }
     for (const [id, rec] of confirmRecs) {
       if (!seen.has(id)) {
@@ -2103,7 +2170,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         confirmRecs.delete(id);
       }
     }
-    stream.appendChild(confirmBox);
+    return roots;
   }
 
   // --- Session change log ---------------------------------------------
@@ -2132,6 +2199,14 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     root.appendChild(head);
     const rec = { root, toggle, diffEl: null, expanded: false, change: ch };
     head.addEventListener('click', () => {
+      // The toggle only grows/shrinks THIS entry in place — it never
+      // re-renders the list and never scrolls it. Pin the entry at
+      // its on-screen position across the toggle: record the head's
+      // viewport offset first, then correct by whatever it moved.
+      // An expanded entry taller than the viewport instead aligns
+      // its top with the stream's top edge, so the user lands at
+      // the start of the diff — never at the top of the whole list.
+      const headTopBefore = head.getBoundingClientRect().top;
       rec.expanded = !rec.expanded;
       toggle.textContent = rec.expanded ? '收起' : '展开 diff';
       if (rec.expanded && !rec.diffEl) {
@@ -2143,18 +2218,28 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         root.appendChild(rec.diffEl);
       }
       if (rec.diffEl) rec.diffEl.style.display = rec.expanded ? '' : 'none';
+      const rootRect = root.getBoundingClientRect();
+      if (rec.expanded && rootRect.height > stream.clientHeight) {
+        stream.scrollTop += rootRect.top - stream.getBoundingClientRect().top;
+      } else {
+        const headTopAfter = head.getBoundingClientRect().top;
+        if (headTopAfter !== headTopBefore) stream.scrollTop += headTopAfter - headTopBefore;
+      }
     });
     return rec;
   }
 
-  function renderChanges(list) {
+  // Same split as updateConfirmations: reconcile records in place,
+  // return the entry roots in order, let render place them.
+  function updateChanges(list) {
     const seen = new Set();
+    const roots = [];
     for (const ch of list || []) {
       seen.add(ch.id);
       if (!changeRecs.has(ch.id)) {
         changeRecs.set(ch.id, createChangeRec(ch));
       }
-      changeBox.appendChild(changeRecs.get(ch.id).root);
+      roots.push(changeRecs.get(ch.id).root);
     }
     for (const [id, rec] of changeRecs) {
       if (!seen.has(id)) {
@@ -2162,7 +2247,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         changeRecs.delete(id);
       }
     }
-    stream.appendChild(changeBox);
+    return roots;
   }
 
   function render(state) {
@@ -2189,16 +2274,22 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       approvalSelect.value = state.writeApproval;
     }
 
-    const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 48;
+    // Scroll bookkeeping for this push: whether the user is pinned
+    // to the bottom (streaming keeps them there) or reading history
+    // (their exact position is restored at the end — see below).
+    const prevScrollTop = stream.scrollTop;
+    const wasNearBottom = stream.scrollHeight - prevScrollTop - stream.clientHeight <= 48;
     if (!configured) {
       clearTurns();
-      renderConfirmations([]);
-      renderChanges([]);
+      placeChildren(confirmBox, updateConfirmations([]));
+      placeChildren(changeBox, updateChanges([]));
+      placeChildren(stream, [confirmBox, changeBox]);
       setNotice('Not paired yet. Run “Muse Bridge: Connect / Reconnect” — this VS Code creates its own device identity automatically (there is no device code to enter), then waits for the relay owner to approve it.', 'empty');
     } else if (pairingPending) {
       clearTurns();
-      renderConfirmations([]);
-      renderChanges([]);
+      placeChildren(confirmBox, updateConfirmations([]));
+      placeChildren(changeBox, updateChanges([]));
+      placeChildren(stream, [confirmBox, changeBox]);
       setNotice('待批准 · Device ' + (state.deviceId || '') + ' was created automatically by this VS Code and is waiting for approval. The relay owner can approve it in the admin console — or ask Muse to approve it — and this panel then connects automatically.', 'empty');
     } else {
       const tasks = state.tasks || [];
@@ -2206,6 +2297,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       else if (!tasks.length) setNotice('No tasks yet — ask Muse to do something in this workspace below.', 'empty');
       else setNotice(null);
       const seen = new Set();
+      const turnRoots = [];
       for (const t of tasks) {
         seen.add(t.id);
         let rec = turns.get(t.id);
@@ -2214,7 +2306,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
           turns.set(t.id, rec);
         }
         updateTurn(rec, t);
-        stream.appendChild(rec.root);
+        turnRoots.push(rec.root);
       }
       for (const [id, rec] of turns) {
         if (!seen.has(id)) {
@@ -2226,14 +2318,25 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         }
       }
       // Confirmation cards and change-log entries live below the
-      // turns, in arrival order (each renderer re-appends its box,
-      // keeping it at the end of the flow).
-      renderConfirmations(state.confirmations || []);
-      renderChanges(state.changes || []);
+      // turns, in arrival order. Placement goes through
+      // placeChildren: in the steady state the flow already sits in
+      // exactly this order and no node is moved at all.
+      placeChildren(confirmBox, updateConfirmations(state.confirmations || []));
+      placeChildren(changeBox, updateChanges(state.changes || []));
+      placeChildren(stream, [...turnRoots, confirmBox, changeBox]);
     }
     if (wasNearBottom) {
       if (hasRendered) stream.scrollTo({ top: stream.scrollHeight, behavior: 'smooth' });
       else stream.scrollTop = stream.scrollHeight;
+    } else if (hasRendered) {
+      // Reading history: a state push must never move the viewport.
+      // Genuine DOM changes during this render (a card collapsing,
+      // a turn removed) can leave the browser-clamped scroll
+      // position somewhere else — put the user's position back.
+      // The stick-to-bottom above is the only scroll a push may
+      // cause, and only for streaming content while the user is
+      // already at the bottom.
+      stream.scrollTop = prevScrollTop;
     }
     hasRendered = true;
   }
