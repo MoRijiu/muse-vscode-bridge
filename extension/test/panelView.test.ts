@@ -17,6 +17,8 @@ import {
   formatChatTime,
   hasInProgressTask,
   isNearBottom,
+  clampComposerHeight,
+  nextCodeWrap,
   parseInline,
   parseMarkdownLite,
   parseTableSeparator,
@@ -88,11 +90,11 @@ test('prepareTaskItems streams progress while claimed, summary when done', () =>
   const [done] = prepareTaskItems([
     { id: 'd1', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z', progress: 'partial…', result: { summary: 'all finished' } },
   ]);
-  // Completion keeps the streamed body; the footer is state-only —
-  // the summary is not repeated under the answer.
+  // Completion keeps the streamed body; done tasks get no footer
+  // at all — the read receipt already conveys completion.
   assert.equal(done.answerSource, 'progress');
   assert.equal(done.answer, 'partial…');
-  assert.equal(done.answerFooter, '完成');
+  assert.equal(done.answerFooter, '');
 
   // A done task that never streamed shows its summary as the body.
   const [doneSummaryOnly] = prepareTaskItems([
@@ -100,7 +102,7 @@ test('prepareTaskItems streams progress while claimed, summary when done', () =>
   ]);
   assert.equal(doneSummaryOnly.answerSource, 'summary');
   assert.equal(doneSummaryOnly.answer, 'quick answer');
-  assert.equal(doneSummaryOnly.answerFooter, '完成');
+  assert.equal(doneSummaryOnly.answerFooter, '');
 
   // A done task without a summary falls back to its accumulated progress.
   const [doneNoSummary] = prepareTaskItems([
@@ -128,15 +130,14 @@ test('displayAnswer keeps the streamed body at completion; summary is body only 
   assert.deepEqual(displayAnswer('queued', '', 'prog'), { source: 'none', text: '' });
 });
 
-test('completionFooter is state-only for done and clamps the reason for failed', () => {
-  // Done: just the state — the result summary is never appended,
-  // however long it is (the full answer body is already on screen).
-  assert.equal(completionFooter('done', 'all finished', 'the long body'), '完成');
-  assert.equal(completionFooter('done', 'a whole paragraph of summary text', 'body'), '完成');
-  assert.ok(!completionFooter('done', 'summary wording', 'body').includes('summary'));
-  assert.equal(completionFooter('done', 'sum', ''), '完成');
-  assert.equal(completionFooter('done', '', 'body'), '完成');
-  assert.equal(completionFooter('done', '', ''), '完成');
+test('completionFooter is empty for done and clamps the reason for failed', () => {
+  // Done: no footer at all — the read receipt already conveys
+  // completion, so a "完成" line after every answer was noise.
+  assert.equal(completionFooter('done', 'all finished', 'the long body'), '');
+  assert.equal(completionFooter('done', 'a whole paragraph of summary text', 'body'), '');
+  assert.equal(completionFooter('done', 'sum', ''), '');
+  assert.equal(completionFooter('done', '', 'body'), '');
+  assert.equal(completionFooter('done', '', ''), '');
   // Failed with a short reason: carried in full under the streamed body.
   assert.equal(completionFooter('failed', 'boom reason', 'partial body'), '失败 · boom reason');
   // Failed with a paragraph-long reason: clamped to the cap + ellipsis.
@@ -490,7 +491,15 @@ test('buildPanelHtml renders quotes, rules, links and task checkboxes', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
   assert.ok(html.includes("block.kind === 'quote'"), 'webview handles quote blocks');
   assert.ok(html.includes("el('blockquote')"), 'quotes render as <blockquote>');
-  assert.match(html, /\.answer blockquote \{[^}]*border-left: 3px solid var\(--vscode-textBlockQuote-border/);
+  // v0.5.3: no accent bar — the ">"-style left border read as a stray
+  // glyph. A quote is now a quiet tinted block: rounded, padded,
+  // muted text, no border at all.
+  assert.ok(!/\.answer blockquote \{[^}]*border-(left|top|right|bottom)\s*:/.test(html),
+    'blockquote has no border side (border-radius is fine)');
+  assert.ok(!/\.answer blockquote \{[^}]*;\s*border:/.test(html),
+    'blockquote has no border shorthand either');
+  assert.match(html, /\.answer blockquote \{[^}]*border-radius: 6px/);
+  assert.match(html, /\.answer blockquote \{[^}]*background: var\(--vscode-textBlockQuote-background/);
   assert.match(html, /\.answer blockquote \{[^}]*color: var\(--vscode-textBlockQuote-foreground/);
   assert.ok(html.includes("block.kind === 'hr'"), 'webview handles rule blocks');
   assert.ok(html.includes("el('hr')"), 'rules render as <hr>');
@@ -729,10 +738,11 @@ test('inline code spans keep their inner spacing', () => {
     { kind: 'text', text: ' now' },
   ]);
   // …and the stylesheet must not collapse those spaces when rendering:
-  // inline code gets an explicit pre-wrap instead of relying on
-  // whatever white-space its parent block happens to use.
+  // inline code is nowrap everywhere (the v0.5.3 wrap audit — tokens
+  // like calc(100vw - 2rem) must never split mid-token), while fenced
+  // code keeps pre so its inner spacing and line breaks are exact.
   const html = buildPanelHtml('NONCE123', "'self'");
-  assert.match(html, /\.answer code \{[^}]*white-space: pre-wrap/);
+  assert.match(html, /\.answer code \{[^}]*white-space: nowrap/);
   assert.match(html, /\.answer pre code \{[^}]*white-space: pre/);
 });
 
@@ -1020,4 +1030,110 @@ test('buildPanelHtml has the conversation layout: stream, composer, chip', () =>
   assert.ok(html.includes('Ask Muse to work on this workspace…'), 'composer placeholder');
   assert.ok(html.includes('answerBlocks'), 'assistant turns render parsed markdown blocks');
   assert.ok(html.includes('toggleConnection'), 'toggle button posts to the host');
+});
+
+test('v0.5.3: assistant bubbles use the full conversation width', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // The v0.5.2 stack capped itself at 88% and every bubble capped at
+  // 88% of that — replies left a wide dead margin on the right.
+  assert.ok(!/\.assistant-stack \{[^}]*max-width/.test(html), 'stack has no width cap');
+  assert.match(html, /\.assistant-stack \{[^}]*align-self: stretch/);
+  assert.match(html, /\.assistant-stack \{[^}]*margin-right: 4px/);
+  assert.match(html, /\.assistant-bubble \{[^}]*max-width: 100%/);
+  // User bubbles keep their content-hugging cap.
+  assert.match(html, /\.bubble \{[^}]*max-width: 88%/);
+});
+
+test('v0.5.3: assistant bubbles are visible cards, not bare text', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // v0.5.2's bubbles existed structurally but their editorWidget
+  // background matched the panel in the user's theme — replies read
+  // as plain text. The card now uses the input background (a surface
+  // that differs from the side bar on light and dark themes) plus a
+  // defining border even where the colours happen to be close.
+  assert.match(html, /\.assistant-bubble \{[^}]*background: var\(--vscode-input-background\)/);
+  assert.match(html, /\.assistant-bubble \{[^}]*border: 1px solid var\(--vscode-panel-border/);
+  assert.match(html, /\.assistant-bubble \{[^}]*border-radius: 10px/);
+  // The user bubble keeps its accent treatment and stays distinct.
+  assert.match(html, /\.user-bubble \{[^}]*background: var\(--vscode-button-background\)/);
+});
+
+test('v0.5.3 wrap audit: nothing in the stylesheet breaks text mid-token', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  const style = html.slice(html.indexOf('<style'), html.indexOf('</style>'));
+  assert.ok(!style.includes('break-all'), 'no word-break: break-all anywhere');
+  assert.ok(!style.includes('anywhere'), 'no overflow-wrap: anywhere anywhere');
+  // Fenced code never wraps: pre + horizontal scroll.
+  assert.match(html, /\.answer pre \{[^}]*white-space: pre/);
+  assert.match(html, /\.answer pre \{[^}]*overflow-x: auto/);
+  // Inline code never wraps either (pinned with the parse tests too).
+  assert.match(html, /\.answer code \{[^}]*white-space: nowrap/);
+  // Prose still wraps — at spaces, via break-word at most.
+  assert.match(html, /\.answer p \{[^}]*overflow-wrap: break-word/);
+  assert.match(html, /\.stream-text \{[^}]*overflow-wrap: break-word/);
+});
+
+test('v0.5.3: tables size to content and scroll instead of crushing', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.match(html, /\.table-wrap \{[^}]*overflow-x: auto/);
+  assert.match(html, /\.answer table \{[^}]*width: max-content/);
+  // Cells wrap at spaces first (break-word); tokens stay intact
+  // because the column can grow — and in-cell code is nowrap via the
+  // global .answer code rule above.
+  assert.match(html, /\.answer th, \.answer td \{[^}]*overflow-wrap: break-word/);
+});
+
+test('nextCodeWrap toggles the code-block wrap state', () => {
+  assert.equal(nextCodeWrap(false), true);
+  assert.equal(nextCodeWrap(true), false);
+});
+
+test('clampComposerHeight keeps drags between ~3 rows and 60% of the panel', () => {
+  assert.equal(clampComposerHeight(10, 800), 64, 'min height wins');
+  assert.equal(clampComposerHeight(200, 800), 200, 'in-range heights pass through');
+  assert.equal(clampComposerHeight(9999, 800), 480, 'max is 60% of the panel height');
+  assert.equal(clampComposerHeight(Number.NaN, 800), 64, 'non-finite input falls back to the min');
+});
+
+test('v0.5.3: settled code blocks carry copy and wrap-toggle buttons', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes("el('div', 'code-wrap')"), 'code blocks render inside a wrapper');
+  assert.ok(html.includes('code-actions'), 'the hover action cluster exists');
+  assert.ok(html.includes("'复制'"), 'a copy button is labelled 复制');
+  assert.ok(html.includes("'自动换行'"), 'a wrap toggle is labelled 自动换行');
+  assert.ok(html.includes("type: 'copy', key, text: block.text"),
+    'code copy posts the block text through the host clipboard path');
+  assert.match(html, /\.code-wrap\.wrapped pre[^{]*\{[^}]*white-space: pre-wrap/,
+    'the wrapped state switches the block to pre-wrap');
+  assert.ok(html.includes("classList.toggle('wrapped'"), 'the toggle flips the wrapper class');
+});
+
+test('v0.5.3: the composer has a drag handle and no CSS height cap', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes('id="dragHandle"'), 'drag handle element exists');
+  assert.match(html, /\.drag-handle \{[^}]*cursor: ns-resize/);
+  assert.ok(html.includes('pointermove'), 'dragging is pointer-driven');
+  assert.ok(html.includes('composerManualHeight'), 'a dragged height is pinned in memory');
+  assert.ok(!/\.composer textarea \{[^}]*max-height/.test(html),
+    'the old 160px CSS cap no longer fights manual resizing');
+});
+
+test('prepareTaskItems parses the typed instruction for the user bubble, raw text kept', () => {
+  const raw = '请 **重点** 看 `run()`：\n\n- 第一项\n- 第二项';
+  const [item] = prepareTaskItems([
+    { id: 'u1', instruction: raw, status: 'done', created_at: '2026-12-10T01:00:00Z', result: { summary: 'ok' } },
+  ]);
+  // The bubble gets formatted blocks: a paragraph carrying bold and
+  // inline-code spans, then the list.
+  assert.deepEqual(item.instructionBlocks.map((b) => b.kind), ['paragraph', 'list']);
+  const para = item.instructionBlocks[0];
+  assert.equal(para.kind, 'paragraph');
+  if (para.kind === 'paragraph') {
+    assert.ok(para.spans.some((s) => s.kind === 'bold' && s.text === '重点'));
+    assert.ok(para.spans.some((s) => s.kind === 'code' && s.text === 'run()'));
+  }
+  // …while copy/export inputs stay the raw typed text.
+  assert.equal(item.instructionText, raw);
+  const md = buildConversationMarkdown([item]);
+  assert.ok(md.includes(`## 我\n\n${raw}`), 'export keeps the raw markdown source');
 });

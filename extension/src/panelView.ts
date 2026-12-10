@@ -31,6 +31,12 @@ export interface TaskItem {
   /** Full instruction text (the display `instruction` is preview-capped);
    *  used by the per-message copy button. */
   instructionText: string;
+  /**
+   * The full instruction pre-parsed into markdown blocks: the user's
+   * own bubble renders the Markdown they typed (display only — the
+   * relay still receives, and copy/export still use, the raw text).
+   */
+  instructionBlocks: MdBlock[];
   status: string;
   /** Chat-style read receipt shown under the user's bubble. */
   receipt: ReceiptInfo;
@@ -52,9 +58,9 @@ export interface TaskItem {
   /** While claimed: the raw text of the trailing, still-growing block. */
   streamTail: string;
   /**
-   * Small status line shown under a finished answer: just the state
-   * ("完成"), or state + a clamped reason for failures
-   * ("失败 · <reason>"); '' while the task is unfinished.
+   * Small status line shown under a finished answer: '' for done
+   * tasks (the receipt already says it) and while unfinished; for
+   * failures, the state plus a clamped reason ("失败 · <reason>").
    */
   answerFooter: string;
   createdAt: string;
@@ -606,6 +612,28 @@ export function planBlockAppend(renderedCount: number, nextCount: number): Block
   return { reset: false, appendFrom: renderedCount };
 }
 
+/**
+ * Next state of a code block's 自动换行 (wrap) toggle: a pure negation,
+ * kept here so the toggling rule the webview mirrors is unit-tested.
+ * Code blocks start unwrapped (pre + horizontal scroll); one click
+ * wraps, the next unwraps.
+ */
+export function nextCodeWrap(wrapped: boolean): boolean {
+  return !wrapped;
+}
+
+/**
+ * Clamp a manually dragged composer height (px): at least ~3 rows
+ * (64px), at most 60% of the panel height. The webview mirrors this
+ * for its drag handle; kept here so the bounds are unit-tested.
+ */
+export function clampComposerHeight(px: number, panelHeight: number): number {
+  const min = 64;
+  const max = Math.max(min, Math.floor(panelHeight * 0.6));
+  if (!Number.isFinite(px)) return min;
+  return Math.min(max, Math.max(min, Math.round(px)));
+}
+
 // ---------------------------------------------------------------------------
 // Task preparation
 // ---------------------------------------------------------------------------
@@ -658,17 +686,16 @@ export const FOOTER_REASON_CAP = 80;
 
 /**
  * The small status line under a finished answer — deliberately
- * minimal. For a done task it is just the state ("完成"): the full
- * answer body is already on screen, so the result summary is NOT
- * repeated here (it used to trail a whole paragraph after "完成 · ",
- * which drowned the answer). For a failed task the reason matters,
- * so it is carried — clamped to FOOTER_REASON_CAP characters with an
- * ellipsis — but only when the streamed body is what is shown; when
- * nothing was streamed the summary already IS the body, and the
- * footer is just the state ("失败").
+ * minimal. A done task gets NO footer at all: the read receipt under
+ * the user's bubble already conveys completion, so a "完成" line
+ * after every answer was pure noise. For a failed task the reason
+ * matters, so it is carried — clamped to FOOTER_REASON_CAP
+ * characters with an ellipsis — but only when the streamed body is
+ * what is shown; when nothing was streamed the summary already IS
+ * the body, and the footer is just the state ("失败").
  */
 export function completionFooter(status: string, summary: string, progress: string): string {
-  if (status === 'done') return '完成';
+  if (status === 'done') return '';
   if (status !== 'failed') return '';
   if (!progress || !summary || summary === progress) return '失败';
   const reason =
@@ -761,6 +788,7 @@ export function prepareTaskItems(
       id,
       instruction: capText(asString(t.instruction), INSTRUCTION_PREVIEW_CAP),
       instructionText: asString(t.instruction),
+      instructionBlocks: parseMarkdownLite(asString(t.instruction)),
       status,
       receipt: receiptForStatus(status),
       summary,
@@ -889,7 +917,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .icon-btn { background: transparent; border: none; color: var(--vscode-foreground); width: 24px; height: 24px; border-radius: 5px; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; opacity: 0.85; }
   .icon-btn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,0.2)); opacity: 1; }
   .icon-btn svg { width: 15px; height: 15px; }
-  .meta { padding: 6px 12px 12px; color: var(--vscode-descriptionForeground); font-size: 0.85em; word-break: break-all; }
+  .meta { padding: 6px 12px 12px; color: var(--vscode-descriptionForeground); font-size: 0.85em; overflow-wrap: break-word; }
   #stream { flex: 1; overflow-y: auto; padding: 2px 12px 12px; }
   .convo { margin-bottom: 14px; }
   .turn { display: flex; position: relative; }
@@ -903,10 +931,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .turn.user { justify-content: flex-end; }
   .turn.assistant { flex-direction: column; align-items: flex-start; margin-top: 2px; }
   .time-line { text-align: center; color: var(--vscode-descriptionForeground); font-size: 0.8em; margin: 2px 0 5px; }
-  .assistant-stack { display: flex; flex-direction: column; gap: 6px; max-width: 88%; }
-  .bubble { border-radius: 12px; padding: 7px 11px; max-width: 88%; white-space: pre-wrap; word-break: break-word; }
-  .user-bubble { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-bottom-right-radius: 4px; }
-  .assistant-bubble { background: var(--vscode-editorWidget-background, rgba(128,128,128,0.14)); border-bottom-left-radius: 4px; white-space: normal; }
+  .assistant-stack { display: flex; flex-direction: column; gap: 6px; align-self: stretch; margin-right: 4px; }
+  .bubble { border-radius: 12px; padding: 7px 11px; max-width: 88%; white-space: pre-wrap; overflow-wrap: break-word; }
+  .user-bubble { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-bottom-right-radius: 4px; white-space: normal; max-width: 92%; }
+  .assistant-bubble { background: var(--vscode-input-background); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); border-radius: 10px; border-bottom-left-radius: 4px; padding: 8px 10px; white-space: normal; max-width: 100%; }
   .receipt { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 3px; font-size: 0.8em; color: var(--vscode-descriptionForeground); }
   .receipt .checks { display: inline-flex; align-items: center; }
   .receipt .checks svg { width: 12px; height: 12px; }
@@ -914,8 +942,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .receipt.active { color: var(--vscode-focusBorder); }
   .receipt.done { color: var(--vscode-testing-iconPassed, #3fb27f); }
   .receipt.failed { color: var(--vscode-errorForeground); }
-  .stream-text { white-space: pre-wrap; word-break: break-word; line-height: var(--answer-line-height); }
-  .answer-footer { margin-top: 6px; font-size: 0.85em; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-word; }
+  .stream-text { white-space: pre-wrap; overflow-wrap: break-word; line-height: var(--answer-line-height); }
+  .answer-footer { margin-top: 6px; font-size: 0.85em; color: var(--vscode-descriptionForeground); white-space: pre-wrap; overflow-wrap: break-word; }
   .activity { display: none; align-items: center; gap: 6px; margin-left: 5px; vertical-align: baseline; }
   .activity.on { display: inline-flex; }
   .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-focusBorder); animation: pulse 1.2s ease-in-out infinite; flex: none; }
@@ -925,7 +953,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .dots span:nth-child(3) { animation-delay: 0.4s; }
   @keyframes blink { 0%, 60%, 100% { opacity: 0.15; } 30% { opacity: 1; } }
   .answer { line-height: var(--answer-line-height); }
-  .answer p { margin: 0 0 var(--space-para); white-space: pre-wrap; word-break: break-word; }
+  .answer p { margin: 0 0 var(--space-para); white-space: pre-wrap; overflow-wrap: break-word; }
   .answer h3 { margin: var(--space-heading) 0 var(--space-heading-below); font-size: 1.05em; }
   .answer h4, .answer h5, .answer h6 { margin: var(--space-heading-low) 0 var(--space-heading-below); font-size: 1.02em; }
   .answer > :first-child { margin-top: 0; }
@@ -933,14 +961,21 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .answer ul, .answer ol { margin: 0 0 var(--space-list-after); padding-left: 20px; }
   .answer ul ul, .answer ol ol, .answer ul ol, .answer ol ul { margin-bottom: 0; }
   .answer li { margin: var(--space-item) 0; }
-  .answer code { font-family: var(--vscode-editor-font-family); font-size: 0.92em; background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.18)); padding: 0 3px; border-radius: 3px; white-space: pre-wrap; }
-  .answer pre { background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.14)); border-radius: 6px; padding: var(--space-block) 10px; overflow-x: auto; margin: 0 0 var(--space-block); }
+  .answer code { font-family: var(--vscode-editor-font-family); font-size: 0.92em; background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.18)); padding: 0 3px; border-radius: 3px; white-space: nowrap; }
+  .code-wrap { position: relative; margin: 0 0 var(--space-block); }
+  .answer pre { background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.14)); border-radius: 6px; padding: var(--space-block) 10px; overflow-x: auto; white-space: pre; margin: 0; }
   .answer pre code { background: transparent; padding: 0; white-space: pre; }
+  .code-wrap.wrapped pre, .code-wrap.wrapped pre code { white-space: pre-wrap; }
+  .code-actions { position: absolute; top: 4px; right: 4px; display: flex; gap: 4px; opacity: 0; transition: opacity 0.15s ease; z-index: 2; }
+  .code-wrap:hover .code-actions, .code-actions:focus-within { opacity: 1; }
+  .code-act { font: inherit; font-size: 0.78em; line-height: 1.2; padding: 3px 7px; border-radius: 5px; border: 1px solid var(--vscode-editorHoverWidget-border, rgba(128,128,128,0.35)); background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); cursor: pointer; }
+  .code-act.on { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+  .code-act.copied { color: var(--vscode-testing-iconPassed, #3fb27f); }
   .table-wrap { overflow-x: auto; margin: 0 0 var(--space-block); }
-  .answer table { border-collapse: collapse; }
-  .answer th, .answer td { border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); padding: 4px 8px; text-align: left; }
+  .answer table { border-collapse: collapse; width: max-content; }
+  .answer th, .answer td { border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); padding: 4px 8px; text-align: left; overflow-wrap: break-word; }
   .answer th { background: var(--vscode-editorWidget-background, rgba(128,128,128,0.14)); font-weight: 600; }
-  .answer blockquote { margin: 0 0 var(--space-block); padding: 2px 10px; border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-focusBorder)); background: var(--vscode-textBlockQuote-background, transparent); color: var(--vscode-textBlockQuote-foreground, var(--vscode-descriptionForeground)); }
+  .answer blockquote { margin: 0 0 var(--space-block); padding: 6px 10px; border-radius: 6px; background: var(--vscode-textBlockQuote-background, rgba(128,128,128,0.10)); color: var(--vscode-textBlockQuote-foreground, var(--vscode-descriptionForeground)); }
   .answer blockquote > :first-child { margin-top: 0; }
   .answer blockquote > :last-child { margin-bottom: 0; }
   .answer hr { border: none; border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); margin: var(--space-block) 0; }
@@ -953,7 +988,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   footer { flex: none; padding: 0 10px 10px; }
   .composer { border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.4)); border-radius: 10px; background: var(--vscode-input-background); padding: 7px 8px 6px; }
   .composer:focus-within { border-color: var(--vscode-focusBorder); }
-  .composer textarea { width: 100%; box-sizing: border-box; border: none; background: transparent; color: var(--vscode-input-foreground); resize: none; font-family: inherit; font-size: inherit; line-height: 1.4; max-height: 160px; padding: 0; }
+  .composer textarea { width: 100%; box-sizing: border-box; border: none; background: transparent; color: var(--vscode-input-foreground); resize: none; font-family: inherit; font-size: inherit; line-height: 1.4; padding: 0; }
+  .drag-handle { height: 8px; margin: -3px 0 3px; cursor: ns-resize; display: flex; align-items: center; justify-content: center; touch-action: none; }
+  .drag-handle::after { content: ''; width: 36px; height: 3px; border-radius: 999px; background: var(--vscode-descriptionForeground); opacity: 0.35; transition: opacity 0.15s ease; }
+  .drag-handle:hover::after, .drag-handle.dragging::after { opacity: 0.85; }
   .composer textarea:focus { outline: none; }
   .composer-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
   .chip { font-size: 0.85em; color: var(--vscode-descriptionForeground); background: rgba(128,128,128,0.16); border-radius: 999px; padding: 1px 8px; max-width: 52%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -965,7 +1003,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .error { color: var(--vscode-errorForeground); margin-top: 6px; white-space: pre-wrap; }
   .notice { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; font-size: 0.92em; background: var(--vscode-editorWidget-background); border-bottom: 1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, rgba(128,128,128,0.25))); flex: none; }
   .notice.error { color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, var(--vscode-editorWidget-background)); border-bottom-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
-  .notice .notice-text { flex: 1; white-space: pre-wrap; word-break: break-word; padding-top: 2px; }
+  .notice .notice-text { flex: 1; white-space: pre-wrap; overflow-wrap: break-word; padding-top: 2px; }
   .notice .icon-btn svg { width: 13px; height: 13px; }
 </style>
 </head>
@@ -988,6 +1026,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   <main id="stream"></main>
   <footer>
     <div class="composer">
+      <div class="drag-handle" id="dragHandle" title="拖动调整输入框高度"></div>
       <textarea id="instruction" rows="1" placeholder="Ask Muse to work on this workspace…"></textarea>
       <div class="composer-row">
         <span class="chip" id="contextChip">No active file</span>
@@ -1008,6 +1047,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   const sendBtn = document.getElementById('sendBtn');
   const errorBox = document.getElementById('error');
   const contextChip = document.getElementById('contextChip');
+  const dragHandle = document.getElementById('dragHandle');
   const toggleBtn = document.getElementById('toggleBtn');
   const noticeBox = document.getElementById('notice');
   const noticeText = document.getElementById('noticeText');
@@ -1076,9 +1116,39 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         renderSpans(h, block.spans);
         parent.appendChild(h);
       } else if (block.kind === 'code') {
+        // Settled/final code blocks get a hover action cluster at the
+        // top-right: 复制 (copy this block's text through the usual
+        // host copy path) and 自动换行 (toggle wrapping for this
+        // block only). The buttons live in the wrapper, outside the
+        // <pre>/<code> text nodes, so append-only streaming
+        // reconciliation never sees them. The streaming tail is plain
+        // text and never reaches this branch.
+        const wrap = el('div', 'code-wrap');
         const pre = el('pre');
         pre.appendChild(el('code', '', block.text));
-        parent.appendChild(pre);
+        wrap.appendChild(pre);
+        const actions = el('div', 'code-actions');
+        const copyBtn = el('button', 'code-act', '复制');
+        copyBtn.title = '复制代码';
+        copyBtn._restoreLabel = '复制';
+        const key = 'code:' + (++codeCopySeq);
+        copyBtns.set(key, copyBtn);
+        copyBtn.addEventListener('click', () => {
+          vscode.postMessage({ type: 'copy', key, text: block.text });
+        });
+        actions.appendChild(copyBtn);
+        const wrapBtn = el('button', 'code-act', '自动换行');
+        wrapBtn.title = '自动换行';
+        wrapBtn.setAttribute('aria-pressed', 'false');
+        wrapBtn.addEventListener('click', () => {
+          const on = nextCodeWrap(wrap.classList.contains('wrapped'));
+          wrap.classList.toggle('wrapped', on);
+          wrapBtn.classList.toggle('on', on);
+          wrapBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        actions.appendChild(wrapBtn);
+        wrap.appendChild(actions);
+        parent.appendChild(wrap);
       } else if (block.kind === 'list') {
         const list = el(block.ordered ? 'ol' : 'ul');
         for (const item of block.items) {
@@ -1230,6 +1300,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   // Copy buttons (per-message and the header's copy-all) register here
   // by key so the host's 'copied' ack can flash the right one.
   const copyBtns = new Map();
+  let codeCopySeq = 0;
   function flashCopied(key) {
     const btn = copyBtns.get(key);
     if (!btn) return;
@@ -1239,11 +1310,17 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     btn.classList.add('copied');
     btn._copyTimer = setTimeout(() => {
       btn.textContent = '';
-      btn.appendChild(copySvg());
+      // Text-labelled buttons (the code-block 复制 button) restore
+      // their label; icon buttons restore the copy glyph.
+      if (btn._restoreLabel) btn.textContent = btn._restoreLabel;
+      else btn.appendChild(copySvg());
       btn.classList.remove('copied');
       btn._copyTimer = undefined;
     }, 1200);
   }
+
+  // Mirror of nextCodeWrap in the host's panelView.ts.
+  function nextCodeWrap(wrapped) { return !wrapped; }
 
   // --- chat timestamps: each side of a turn gets a small muted,
   // centered time line above its bubble(s) (WeChat-style) — the
@@ -1265,6 +1342,22 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     renderBlocks(box, [block]);
     bubble.appendChild(box);
     rec.stack.insertBefore(bubble, rec.tailBubble);
+  }
+
+  // The user's own bubble renders the Markdown they typed through
+  // the same block pipeline as answers (the host pre-parses it into
+  // instructionBlocks). Display only: the raw typed text is what was
+  // sent to the relay, and it is what copy/export keep using.
+  function fillUserBubble(bubble, item) {
+    bubble.textContent = '';
+    const blocks = item.instructionBlocks || [];
+    if (blocks.length) {
+      const box = el('div', 'answer');
+      renderBlocks(box, blocks);
+      bubble.appendChild(box);
+    } else {
+      bubble.textContent = item.instructionText || item.instruction || '';
+    }
   }
 
   // Fallback bubble for a plain-text answer with no parsed blocks.
@@ -1296,7 +1389,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     userTimeLine.style.display = 'none';
     root.appendChild(userTimeLine);
     const userTurn = el('div', 'turn user');
-    const userBubble = el('div', 'bubble user-bubble', t.instruction);
+    const userBubble = el('div', 'bubble user-bubble');
+    fillUserBubble(userBubble, t);
     userTurn.appendChild(userBubble);
     root.appendChild(userTurn);
 
@@ -1376,7 +1470,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 
   function updateTurn(rec, t) {
     if (rec.instruction !== t.instruction) {
-      rec.userBubble.textContent = t.instruction;
+      fillUserBubble(rec.userBubble, t);
       rec.instruction = t.instruction;
     }
     rec.copyUserText = t.instructionText || t.instruction || '';
@@ -1523,10 +1617,47 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     hasRendered = true;
   }
 
+  // Mirror of clampComposerHeight in the host's panelView.ts.
+  function clampComposerHeight(px, panelHeight) {
+    const min = 64;
+    const max = Math.max(min, Math.floor(panelHeight * 0.6));
+    if (!Number.isFinite(px)) return min;
+    return Math.min(max, Math.max(min, Math.round(px)));
+  }
+
+  // Once the user drags the composer taller/shorter, this pins a
+  // manual height: autoGrow stops resizing and sends keep it.
+  let composerManualHeight = null;
   function autoGrow() {
+    if (composerManualHeight !== null) {
+      textarea.style.height = composerManualHeight + 'px';
+      return;
+    }
     textarea.style.height = 'auto';
     textarea.style.height = Math.min(textarea.scrollHeight, 160) + 'px';
   }
+
+  // Drag-to-resize via the slim handle on the composer's top edge:
+  // dragging up grows the textarea (it is docked at the bottom; the
+  // flex layout shrinks the conversation area to make room). The
+  // height is kept in memory only — this webview uses no
+  // setState/getState — so it lasts for the panel's lifetime.
+  let dragStart = null;
+  dragHandle.addEventListener('pointerdown', (e) => {
+    dragStart = { y: e.clientY, height: textarea.offsetHeight };
+    dragHandle.classList.add('dragging');
+    if (dragHandle.setPointerCapture) dragHandle.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  dragHandle.addEventListener('pointermove', (e) => {
+    if (!dragStart) return;
+    composerManualHeight = clampComposerHeight(
+      dragStart.height + (dragStart.y - e.clientY), window.innerHeight);
+    textarea.style.height = composerManualHeight + 'px';
+  });
+  const endDrag = () => { dragStart = null; dragHandle.classList.remove('dragging'); };
+  dragHandle.addEventListener('pointerup', endDrag);
+  dragHandle.addEventListener('pointercancel', endDrag);
 
   function send() {
     // Empty or whitespace-only composer: a hard no-op (the button is
