@@ -20,6 +20,11 @@
 // (state, plus a clamped reason on failure) appears under it
 // instead of the body being replaced.
 //
+// The composer carries a live Markdown preview of the draft: the
+// textarea itself stays plain text, and the webview round-trips the
+// draft through parseMarkdownLite on the host (the one parser) and
+// renders the returned blocks in a strip above the textarea.
+//
 // Security rules baked in here:
 // - The document carries a strict CSP: scripts run only with the
 //   per-load nonce, no inline event handlers anywhere.
@@ -930,6 +935,14 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .turn.assistant .copy-btn { right: 0; }
   .copy-btn.copied { opacity: 1; color: var(--vscode-testing-iconPassed, #3fb27f); }
   .icon-btn.copied { color: var(--vscode-testing-iconPassed, #3fb27f); opacity: 1; }
+  /* Every copy button's visible content lives in a persistent inner
+     label span: the copied-flash swaps only the span's content, so
+     the button element (and its listener) survives the flash, and
+     the check glyph is pinned to button scale — an un-sized
+     viewBox-only svg would render at the default replaced-element
+     size and the button would effectively vanish. */
+  .btn-label { display: inline-flex; align-items: center; justify-content: center; }
+  .copy-btn .btn-label svg, .code-act .btn-label svg { width: 12px; height: 12px; }
   .turn.user { justify-content: flex-end; }
   .turn.assistant { flex-direction: column; align-items: flex-start; margin-top: 2px; }
   .time-line { text-align: center; color: var(--vscode-descriptionForeground); font-size: 0.8em; margin: 2px 0 5px; }
@@ -999,6 +1012,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .composer { border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.4)); border-radius: 10px; background: var(--vscode-input-background); padding: 7px 8px 6px; }
   .composer:focus-within { border-color: var(--vscode-focusBorder); }
   .composer textarea { width: 100%; box-sizing: border-box; border: none; background: transparent; color: var(--vscode-input-foreground); resize: none; font-family: inherit; font-size: inherit; line-height: 1.4; padding: 0; }
+  /* Live Markdown preview of the draft: sits above the textarea
+     inside the composer, capped at ~38% of the panel height with
+     its own scroll; hidden while the draft is empty. */
+  .composer-preview { max-height: 38vh; overflow-y: auto; border-bottom: 1px solid var(--vscode-input-border, rgba(128,128,128,0.25)); padding: 2px 2px 7px; margin-bottom: 7px; }
   .drag-handle { height: 8px; margin: -3px 0 3px; cursor: ns-resize; display: flex; align-items: center; justify-content: center; touch-action: none; }
   .drag-handle::after { content: ''; width: 36px; height: 3px; border-radius: 999px; background: var(--vscode-descriptionForeground); opacity: 0.35; transition: opacity 0.15s ease; }
   .drag-handle:hover::after, .drag-handle.dragging::after { opacity: 0.85; }
@@ -1023,7 +1040,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     <span class="title">Muse Bridge</span>
     <span class="conn" id="statusText">…</span>
     <span class="spacer"></span>
-    <button class="icon-btn" id="copyAllBtn" title="Copy conversation">${ICON_COPY}</button>
+    <button class="icon-btn" id="copyAllBtn" title="Copy conversation"><span class="btn-label">${ICON_COPY}</span></button>
     <button class="icon-btn" id="refreshBtn" title="Refresh">${ICON_REFRESH}</button>
     <button class="icon-btn" id="settingsBtn" title="Muse Bridge settings">${ICON_GEAR}</button>
     <button class="icon-btn" id="toggleBtn" title="Connect">${ICON_POWER}</button>
@@ -1037,6 +1054,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   <footer>
     <div class="composer">
       <div class="drag-handle" id="dragHandle" title="拖动调整输入框高度"></div>
+      <div class="composer-preview" id="composerPreview" style="display:none"><div class="answer" id="composerPreviewBody"></div></div>
       <textarea id="instruction" rows="1" placeholder="Ask Muse to work on this workspace…"></textarea>
       <div class="composer-row">
         <span class="chip" id="contextChip">No active file</span>
@@ -1058,6 +1076,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   const errorBox = document.getElementById('error');
   const contextChip = document.getElementById('contextChip');
   const dragHandle = document.getElementById('dragHandle');
+  const previewBox = document.getElementById('composerPreview');
+  const previewBody = document.getElementById('composerPreviewBody');
   const toggleBtn = document.getElementById('toggleBtn');
   const noticeBox = document.getElementById('notice');
   const noticeText = document.getElementById('noticeText');
@@ -1138,8 +1158,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         pre.appendChild(el('code', '', block.text));
         wrap.appendChild(pre);
         const actions = el('div', 'code-actions');
-        const copyBtn = el('button', 'code-act', '复制');
+        const copyBtn = el('button', 'code-act');
         copyBtn.title = '复制代码';
+        const copyLabel = el('span', 'btn-label', '复制');
+        copyBtn.appendChild(copyLabel);
+        copyBtn._labelEl = copyLabel;
         copyBtn._restoreLabel = '复制';
         const key = 'code:' + (++codeCopySeq);
         copyBtns.set(key, copyBtn);
@@ -1308,23 +1331,32 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     return svg;
   }
 
-  // Copy buttons (per-message and the header's copy-all) register here
-  // by key so the host's 'copied' ack can flash the right one.
+  // Copy buttons (per-message, per-code-block and the header's
+  // copy-all) register here by key so the host's 'copied' ack can
+  // flash the right one. Every registered button carries a
+  // persistent inner label span (_labelEl) that owns its visible
+  // content: the flash swaps ONLY the span's content (check glyph
+  // in, original content back), never the button's own — the button
+  // element, its size and its click listener survive the flash, so
+  // a clicked copy button is still there, labelled and clickable,
+  // once the feedback fades.
   const copyBtns = new Map();
   let codeCopySeq = 0;
   function flashCopied(key) {
     const btn = copyBtns.get(key);
     if (!btn) return;
+    const label = btn._labelEl;
+    if (!label) return;
     if (btn._copyTimer) clearTimeout(btn._copyTimer);
-    btn.textContent = '';
-    btn.appendChild(checkSvg());
+    label.textContent = '';
+    label.appendChild(checkSvg());
     btn.classList.add('copied');
     btn._copyTimer = setTimeout(() => {
-      btn.textContent = '';
+      label.textContent = '';
       // Text-labelled buttons (the code-block 复制 button) restore
       // their label; icon buttons restore the copy glyph.
-      if (btn._restoreLabel) btn.textContent = btn._restoreLabel;
-      else btn.appendChild(copySvg());
+      if (btn._restoreLabel) label.textContent = btn._restoreLabel;
+      else label.appendChild(copySvg());
       btn.classList.remove('copied');
       btn._copyTimer = undefined;
     }, 1200);
@@ -1438,11 +1470,17 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 
     const userCopyBtn = el('button', 'copy-btn');
     userCopyBtn.title = 'Copy message';
-    userCopyBtn.appendChild(copySvg());
+    const userCopyLabel = el('span', 'btn-label');
+    userCopyLabel.appendChild(copySvg());
+    userCopyBtn.appendChild(userCopyLabel);
+    userCopyBtn._labelEl = userCopyLabel;
     userTurn.appendChild(userCopyBtn);
     const assistantCopyBtn = el('button', 'copy-btn');
     assistantCopyBtn.title = 'Copy answer';
-    assistantCopyBtn.appendChild(copySvg());
+    const assistantCopyLabel = el('span', 'btn-label');
+    assistantCopyLabel.appendChild(copySvg());
+    assistantCopyBtn.appendChild(assistantCopyLabel);
+    assistantCopyBtn._labelEl = assistantCopyLabel;
     assistantTurn.appendChild(assistantCopyBtn);
 
     const rec = {
@@ -1667,6 +1705,44 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   dragHandle.addEventListener('pointerup', endDrag);
   dragHandle.addEventListener('pointercancel', endDrag);
 
+  // --- Live Markdown preview of the draft -------------------------
+  // The textarea stays plain text (reliable editing and IME); the
+  // strip above it shows the draft rendered through the SAME
+  // markdown pipeline as messages: the webview posts the draft to
+  // the host, the host parses it with parseMarkdownLite — the one
+  // parser, no second copy in here — and posts the blocks back, and
+  // renderBlocks draws them. Each request carries a sequence
+  // number; a response is only drawn when it still matches the
+  // latest request, so fast typing never paints a stale draft.
+  // The preview is display-only: sending still sends the raw draft.
+  let previewSeq = 0;
+  let composing = false;
+  function hidePreview() {
+    previewBody.textContent = '';
+    previewBox.style.display = 'none';
+  }
+  function requestPreview() {
+    const text = textarea.value;
+    if (!text.trim()) {
+      // Invalidate any in-flight response and hide at once.
+      previewSeq++;
+      hidePreview();
+      return;
+    }
+    const seq = ++previewSeq;
+    vscode.postMessage({ type: 'preview', seq, text });
+  }
+  function renderPreview(blocks) {
+    previewBody.textContent = '';
+    if (!blocks || !blocks.length) {
+      previewBox.style.display = 'none';
+      return;
+    }
+    renderBlocks(previewBody, blocks);
+    previewBox.style.display = '';
+    previewBox.scrollTop = previewBox.scrollHeight;
+  }
+
   function send() {
     // Empty or whitespace-only composer: a hard no-op (the button is
     // greyed out in this state too) — no empty task is ever posted.
@@ -1679,6 +1755,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   }
 
   const copyAllBtn = document.getElementById('copyAllBtn');
+  copyAllBtn._labelEl = copyAllBtn.querySelector('.btn-label');
   copyBtns.set('all', copyAllBtn);
   copyAllBtn.addEventListener('click', () => {
     vscode.postMessage({ type: 'copyAll' });
@@ -1692,9 +1769,18 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     e.preventDefault();
     send();
   });
-  textarea.addEventListener('input', () => {
+  textarea.addEventListener('input', (e) => {
     autoGrow();
     updateSendBtn();
+    // While an IME composition is in progress the draft holds
+    // pinyin intermediates — the preview waits for the committed
+    // text instead of flickering through them.
+    if (!composing && !e.isComposing) requestPreview();
+  });
+  textarea.addEventListener('compositionstart', () => { composing = true; });
+  textarea.addEventListener('compositionend', () => {
+    composing = false;
+    requestPreview();
   });
   document.getElementById('noticeClose').addEventListener('click', () => {
     noticeBox.style.display = 'none';
@@ -1712,9 +1798,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   window.addEventListener('message', (event) => {
     const msg = event.data;
     if (msg.type === 'state') render(msg);
-    else if (msg.type === 'sent') { textarea.value = ''; autoGrow(); sending = false; updateSendBtn(); }
+    else if (msg.type === 'sent') { textarea.value = ''; previewSeq++; hidePreview(); autoGrow(); sending = false; updateSendBtn(); }
     else if (msg.type === 'sendError') { errorBox.textContent = msg.error; sending = false; updateSendBtn(); }
     else if (msg.type === 'notice') showNotice(msg.text, msg.tone);
+    else if (msg.type === 'preview') { if (msg.seq === previewSeq) renderPreview(msg.blocks); }
     else if (msg.type === 'copied') flashCopied(msg.key);
     else if (msg.type === 'copyError') { errorBox.textContent = msg.error || 'Copy failed'; }
   });
