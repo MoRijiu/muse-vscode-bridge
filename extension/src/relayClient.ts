@@ -18,6 +18,8 @@ export interface BridgeTask {
   status: string;
   created_at: string;
   claimed_at?: string | null;
+  /** Progress text accumulated by Muse while the task is claimed. */
+  progress?: string;
   result?: BridgeTaskResult | null;
   updated_at?: string;
 }

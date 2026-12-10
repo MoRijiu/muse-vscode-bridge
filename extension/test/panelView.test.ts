@@ -3,7 +3,21 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPanelHtml, connStateLabel, escapeHtml, prepareTaskItems } from '../src/panelView';
+import {
+  buildPanelHtml,
+  connStateLabel,
+  displayAnswer,
+  escapeHtml,
+  hasInProgressTask,
+  isNearBottom,
+  parseInline,
+  parseMarkdownLite,
+  pollIntervalMs,
+  prepareTaskItems,
+  toConversationOrder,
+  POLL_FAST_MS,
+  POLL_SLOW_MS,
+} from '../src/panelView';
 
 test('escapeHtml escapes all markup-significant characters', () => {
   assert.equal(escapeHtml('<a href="x">&\''), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
@@ -45,6 +59,113 @@ test('prepareTaskItems caps the list and truncates long instructions', () => {
   assert.equal(prepareTaskItems(many, 3).length, 3);
 });
 
+test('prepareTaskItems streams progress while claimed, summary when done', () => {
+  const [claimed] = prepareTaskItems([
+    { id: 'c1', instruction: 'work', status: 'claimed', created_at: '2026-12-10T01:00:00Z', progress: 'step one\nstep two', result: null },
+  ]);
+  assert.equal(claimed.progress, 'step one\nstep two');
+  assert.equal(claimed.answerSource, 'progress');
+  assert.equal(claimed.answer, 'step one\nstep two');
+  assert.ok(claimed.answerBlocks.length > 0);
+
+  const [done] = prepareTaskItems([
+    { id: 'd1', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z', progress: 'partial…', result: { summary: 'all finished' } },
+  ]);
+  assert.equal(done.answerSource, 'summary');
+  assert.equal(done.answer, 'all finished');
+
+  // A done task without a summary falls back to its accumulated progress.
+  const [doneNoSummary] = prepareTaskItems([
+    { id: 'd2', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z', progress: 'the whole story', result: null },
+  ]);
+  assert.equal(doneNoSummary.answerSource, 'progress');
+  assert.equal(doneNoSummary.answer, 'the whole story');
+
+  const [queued] = prepareTaskItems([
+    { id: 'q1', instruction: 'work', status: 'queued', created_at: '2026-12-10T01:00:00Z', progress: 'should not show yet', result: null },
+  ]);
+  assert.equal(queued.answerSource, 'none');
+  assert.equal(queued.answer, '');
+  assert.deepEqual(queued.answerBlocks, []);
+});
+
+test('displayAnswer picks summary, then progress, only in the right states', () => {
+  assert.deepEqual(displayAnswer('done', 'sum', 'prog'), { source: 'summary', text: 'sum' });
+  assert.deepEqual(displayAnswer('failed', '', 'prog'), { source: 'progress', text: 'prog' });
+  assert.deepEqual(displayAnswer('claimed', 'sum', 'prog'), { source: 'progress', text: 'prog' });
+  assert.deepEqual(displayAnswer('claimed', '', ''), { source: 'none', text: '' });
+  assert.deepEqual(displayAnswer('queued', '', 'prog'), { source: 'none', text: '' });
+});
+
+test('parseInline splits bold and code spans, keeps unmatched markers literal', () => {
+  assert.deepEqual(parseInline('plain'), [{ kind: 'text', text: 'plain' }]);
+  assert.deepEqual(parseInline('a **bold** b'), [
+    { kind: 'text', text: 'a ' },
+    { kind: 'bold', text: 'bold' },
+    { kind: 'text', text: ' b' },
+  ]);
+  assert.deepEqual(parseInline('run `npm test` now'), [
+    { kind: 'text', text: 'run ' },
+    { kind: 'code', text: 'npm test' },
+    { kind: 'text', text: ' now' },
+  ]);
+  assert.deepEqual(parseInline('a **unclosed'), [{ kind: 'text', text: 'a **unclosed' }]);
+  assert.deepEqual(parseInline('a `unclosed'), [{ kind: 'text', text: 'a `unclosed' }]);
+  assert.deepEqual(parseInline(''), []);
+});
+
+test('parseMarkdownLite parses headings, lists, code fences and paragraphs', () => {
+  const blocks = parseMarkdownLite(
+    ['# Title', '', 'intro **text**', 'second line', '', '- one', '- two', '', '1. first', '2. second', '', '```ts', 'const x = 1;', '```', '', '## Sub'].join('\n'),
+  );
+  assert.equal(blocks.length, 6);
+  assert.deepEqual(blocks[0], { kind: 'heading', level: 1, spans: [{ kind: 'text', text: 'Title' }] });
+  assert.equal(blocks[1].kind, 'paragraph');
+  assert.equal(blocks[2].kind, 'list');
+  if (blocks[2].kind === 'list') {
+    assert.equal(blocks[2].ordered, false);
+    assert.equal(blocks[2].items.length, 2);
+  }
+  assert.equal(blocks[3].kind, 'list');
+  if (blocks[3].kind === 'list') assert.equal(blocks[3].ordered, true);
+  assert.deepEqual(blocks[4], { kind: 'code', text: 'const x = 1;' });
+  assert.equal(blocks[5].kind, 'heading');
+  if (blocks[5].kind === 'heading') assert.equal(blocks[5].level, 2);
+});
+
+test('parseMarkdownLite tolerates empty input and unclosed fences', () => {
+  assert.deepEqual(parseMarkdownLite(''), []);
+  assert.deepEqual(parseMarkdownLite('\n\n'), []);
+  const blocks = parseMarkdownLite('```\ncode without end');
+  assert.deepEqual(blocks, [{ kind: 'code', text: 'code without end' }]);
+});
+
+test('pollIntervalMs is fast only while a task is claimed', () => {
+  assert.equal(pollIntervalMs([]), POLL_SLOW_MS);
+  assert.equal(pollIntervalMs([{ status: 'done' }, { status: 'queued' }]), POLL_SLOW_MS);
+  assert.equal(pollIntervalMs([{ status: 'done' }, { status: 'claimed' }]), POLL_FAST_MS);
+  assert.equal(hasInProgressTask([{ status: 'claimed' }]), true);
+  assert.equal(hasInProgressTask([{ status: 'failed' }]), false);
+});
+
+test('isNearBottom honours the threshold', () => {
+  assert.equal(isNearBottom({ scrollTop: 952, scrollHeight: 1000, clientHeight: 0 }), true);
+  assert.equal(isNearBottom({ scrollTop: 500, scrollHeight: 1000, clientHeight: 400 }), false);
+  assert.equal(isNearBottom({ scrollTop: 560, scrollHeight: 1000, clientHeight: 400 }), true);
+  assert.equal(isNearBottom({ scrollTop: 0, scrollHeight: 300, clientHeight: 400 }), true);
+  assert.equal(isNearBottom({ scrollTop: 500, scrollHeight: 1000, clientHeight: 400 }, 10), false);
+});
+
+test('toConversationOrder reverses without mutating the input', () => {
+  const items = prepareTaskItems([
+    { id: 'old', instruction: 'a', status: 'done', created_at: '2026-12-10T01:00:00Z' },
+    { id: 'new', instruction: 'b', status: 'done', created_at: '2026-12-10T02:00:00Z' },
+  ]);
+  const convo = toConversationOrder(items);
+  assert.deepEqual(convo.map((i) => i.id), ['old', 'new']);
+  assert.deepEqual(items.map((i) => i.id), ['new', 'old']);
+});
+
 test('connStateLabel covers every connection state', () => {
   assert.equal(connStateLabel('connected'), 'Connected');
   assert.equal(connStateLabel('connecting'), 'Connecting…');
@@ -60,9 +181,17 @@ test('buildPanelHtml carries a nonce CSP and no inline event handlers', () => {
   assert.ok(!/\son\w+\s*=/.test(html), 'no inline on* handlers');
   assert.ok(html.includes('textContent'), 'webview renders via textContent');
   assert.ok(!html.includes('innerHTML'), 'webview never touches innerHTML');
-  // The composer and history affordances are present.
-  assert.ok(html.includes('id="instruction"'));
-  assert.ok(html.includes('id="send"'));
-  assert.ok(html.includes('id="refresh"'));
-  assert.ok(html.includes('id="tasks"'));
+});
+
+test('buildPanelHtml has the conversation layout: stream, composer, chip', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes('id="stream"'), 'conversation stream');
+  assert.ok(html.includes('id="instruction"'), 'composer textarea');
+  assert.ok(html.includes('id="sendBtn"'), 'round send button');
+  assert.ok(html.includes('id="contextChip"'), 'active-file context chip');
+  assert.ok(html.includes('id="refreshBtn"'), 'header refresh action');
+  assert.ok(html.includes('id="toggleBtn"'), 'header connect/disconnect action');
+  assert.ok(html.includes('Ask Muse to work on this workspace…'), 'composer placeholder');
+  assert.ok(html.includes('answerBlocks'), 'assistant turns render parsed markdown blocks');
+  assert.ok(html.includes('toggleConnection'), 'toggle button posts to the host');
 });

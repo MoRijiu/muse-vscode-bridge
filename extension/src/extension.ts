@@ -8,6 +8,7 @@
 // written to settings, never logged, and never shown after entry.
 
 import * as vscode from 'vscode';
+import * as path from 'node:path';
 import WebSocket from 'ws';
 import { dispatchTool } from './tools';
 import { resolveWorkspacePath } from './pathGuard';
@@ -325,12 +326,21 @@ export function activate(context: vscode.ExtensionContext): void {
   panel = new PanelProvider({
     getSnapshot: () => {
       const cfg = readConfig();
+      const editor = vscode.window.activeTextEditor;
       return {
         connState: state,
         configured: Boolean(cfg.relayUrl && cfg.deviceId),
         deviceId: cfg.deviceId,
         relayUrl: cfg.relayUrl,
+        activeFile:
+          editor && editor.document.uri.scheme === 'file'
+            ? path.basename(editor.document.uri.fsPath)
+            : '',
       };
+    },
+    toggleConnection: () => {
+      if (state === 'connected' || state === 'connecting') disconnect();
+      else void vscode.commands.executeCommand('museBridge.connect');
     },
     sendInstruction: async (instruction) => {
       const ensured = await ensureConfigured(true);
@@ -370,6 +380,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('museBridge.disconnect', () => disconnect()),
     vscode.commands.registerCommand('museBridge.showLog', () => output.show()),
+    vscode.window.onDidChangeActiveTextEditor(() => void panel?.refresh()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('museBridge.relayUrl') || e.affectsConfiguration('museBridge.deviceId')) {
         disconnect();

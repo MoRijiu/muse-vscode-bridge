@@ -1,24 +1,35 @@
-// Sidebar panel (activity-bar "Muse Bridge" → "Tasks" webview view).
+// Sidebar panel (activity-bar "Muse Bridge" webview view).
 //
 // The webview is a dumb renderer: all relay traffic and the device key
 // stay in the extension host (see extension.ts / relayClient.ts), the
 // view only exchanges postMessage JSON with this provider:
 //   webview → host: { type: 'send', instruction } | { type: 'refresh' }
+//                   | { type: 'toggleConnection' }
 //   host → webview: { type: 'state', … } | { type: 'sent' }
 //                   | { type: 'sendError', error }
-// While the view is visible it re-fetches the task list every 5s; a
-// manual Refresh button is in the view itself.
+// While the view is visible it re-fetches the task list — every 2s
+// while a task is claimed (so streamed progress feels live), 5s
+// otherwise. Tasks are pushed oldest-first, conversation style.
 
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import type { BridgeTask } from './relayClient';
-import { buildPanelHtml, connStateLabel, prepareTaskItems } from './panelView';
+import {
+  buildPanelHtml,
+  connStateLabel,
+  pollIntervalMs,
+  prepareTaskItems,
+  toConversationOrder,
+} from './panelView';
 
 export interface PanelSnapshot {
   connState: string;
   configured: boolean;
   deviceId: string;
   relayUrl: string;
+  /** Base name of the active editor's file ('' when none) — the file
+   *  that will be attached as task context, shown as a composer chip. */
+  activeFile: string;
 }
 
 export interface PanelDeps {
@@ -27,15 +38,16 @@ export interface PanelDeps {
   sendInstruction(instruction: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** This device's tasks from the relay; undefined when unreachable. */
   listTasks(): Promise<BridgeTask[] | undefined>;
+  /** Header power button: connect when offline, disconnect when live. */
+  toggleConnection(): void;
 }
-
-const PANEL_REFRESH_INTERVAL_MS = 5_000;
 
 export class PanelProvider implements vscode.WebviewViewProvider {
   static readonly viewId = 'museBridge.panel';
 
   private view: vscode.WebviewView | undefined;
   private timer: NodeJS.Timeout | undefined;
+  private timerIntervalMs = 0;
 
   constructor(private readonly deps: PanelDeps) {}
 
@@ -49,12 +61,13 @@ export class PanelProvider implements vscode.WebviewViewProvider {
         void this.refresh();
       } else if (msg.type === 'send') {
         void this.handleSend(String(msg.instruction ?? ''));
+      } else if (msg.type === 'toggleConnection') {
+        this.deps.toggleConnection();
       }
     });
     view.onDidChangeVisibility(() => {
       if (view.visible) {
         void this.refresh();
-        this.startTimer();
       } else {
         this.stopTimer();
       }
@@ -65,7 +78,6 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     });
 
     void this.refresh();
-    this.startTimer();
   }
 
   /** Push fresh state now (e.g. after the connection state changed). */
@@ -73,9 +85,18 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     return this.pushState();
   }
 
-  private startTimer(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => void this.pushState(), PANEL_REFRESH_INTERVAL_MS);
+  /** Keep a poll timer running at the wanted interval (no-op if the
+   *  current timer already matches). Restarts on interval change so a
+   *  task starting/finishing switches cadence immediately. */
+  private ensureTimer(wantMs: number): void {
+    if (!this.view || !this.view.visible) {
+      this.stopTimer();
+      return;
+    }
+    if (this.timer && this.timerIntervalMs === wantMs) return;
+    this.stopTimer();
+    this.timerIntervalMs = wantMs;
+    this.timer = setInterval(() => void this.pushState(), wantMs);
   }
 
   private stopTimer(): void {
@@ -83,6 +104,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
       clearInterval(this.timer);
       this.timer = undefined;
     }
+    this.timerIntervalMs = 0;
   }
 
   private async handleSend(instruction: string): Promise<void> {
@@ -103,6 +125,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     if (!this.view) return;
     const snap = this.deps.getSnapshot();
     const tasks = snap.configured ? await this.deps.listTasks() : [];
+    const items = prepareTaskItems(tasks ?? []);
     this.post({
       type: 'state',
       connState: snap.connState,
@@ -110,9 +133,11 @@ export class PanelProvider implements vscode.WebviewViewProvider {
       configured: snap.configured,
       deviceId: snap.deviceId,
       relayUrl: snap.relayUrl,
-      tasks: prepareTaskItems(tasks ?? []),
+      activeFile: snap.activeFile,
+      tasks: toConversationOrder(items),
       tasksError: tasks === undefined,
     });
+    this.ensureTimer(pollIntervalMs(items));
   }
 
   private post(message: Record<string, unknown>): void {
