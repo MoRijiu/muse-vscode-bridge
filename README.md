@@ -1,6 +1,6 @@
 # muse-vscode-bridge
 
-**Muse Bridge for VS Code** — let your Muse personal assistant work inside your local VS Code workspace.
+**Muse Bridge for VS Code** — let your Muse personal assistant work inside your local VS Code workspace through a relay you control — read-only by default, and file writes land only when you approve each one in a local diff.
 
 > Unofficial community project. Not affiliated with, endorsed by, or supported by Meta. "Muse" is a product of Meta Platforms, Inc.; this project only builds on publicly available Muse mechanisms (hooks, custom connectors / MCP, and the agent runtime).
 
@@ -22,7 +22,7 @@ Three parts:
 
 | Part | Where it runs | What it does |
 | --- | --- | --- |
-| **Extension** | Your computer, inside VS Code | Provides basic agent operations (list/read files, diagnostics, later: apply patches and run commands with local confirmation). Generates a per-device key and keeps an outbound long-lived connection to the relay — no public IP or open ports needed. |
+| **Extension** | Your computer, inside VS Code | Provides basic agent operations (list/read files, diagnostics, and — behind a setting plus a local diff confirmation per change — file writes; terminal commands are planned the same way). Generates its own device identity and keeps an outbound long-lived connection to the relay — no public IP or open ports needed. |
 | **Relay** | A server you control | Device registry, task inbox, and a message bus that forwards tool calls to the online extension and returns results. Forwards only; it does not store your code. |
 | **Muse side** | Your Muse's computer | A hook script polls the relay task inbox and wakes your Muse only when a task arrives; a connector/helper lets the woken agent call the extension's tools. |
 
@@ -30,7 +30,7 @@ This mirrors two mechanisms that already work in production elsewhere: Muse **ho
 
 ## Status
 
-🚀 **v0.4.0 — live and in daily use.** The bridge runs end-to-end against
+🚀 **v0.6.1 — live and in daily use.** The bridge runs end-to-end against
 real VS Code installs: tasks sent from the editor wake Muse, who reads
 the workspace through the relay and streams the answer back into the
 panel. See [docs/USAGE.md](docs/USAGE.md) for the user guide,
@@ -95,15 +95,15 @@ MIT
 
 ## 简体中文
 
-**Muse Bridge for VS Code** — 让你的 Muse 个人助理能操作你本地 VS Code 里的工作区。
+**Muse Bridge for VS Code** — 让你自己的 Muse 个人助理通过你可控的中继服务，进入你本地 VS Code 的工作区干活——默认只读，写文件必须逐次由你在本地 diff 里点批准才落盘。
 
 Muse 住在云端：有长期记忆、有自己的电脑、能跑定时任务和 hook，但它碰不到你电脑上正打开的代码。这个项目用三件套把两边连起来：
 
-- **VS Code 插件**：在本地提供读文件、查诊断等基础操作（后续加带本地 diff 确认的写文件、带白名单的跑命令），生成设备密钥，主动向外保持一条到中继的长连接——不需要公网 IP，不用开端口；
+- **VS Code 插件**：在本地提供读文件、查诊断等基础操作，以及由设置开关把关、逐次本地 diff 确认的写文件（跑命令规划中，同样要白名单加本地确认）；自己生成设备身份，主动向外保持一条到中继的长连接——不需要公网 IP，不用开端口；
 - **后端中继**：你自己可控的服务器，只做设备登记、任务收件箱和工具调用转发，代码只过路不落盘；
 - **Muse 侧脚本**：一个 hook 每几秒瞄一眼任务收件箱，空就静默，有任务才唤醒 Muse；被唤醒的 Muse 通过连接器调用插件的工具干活。
 
-设计细节见 [docs/DESIGN.md](docs/DESIGN.md)、线协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)、**使用说明见 [docs/USAGE.md](docs/USAGE.md)**，各版本安装包在 [Releases 页](https://github.com/MoRijiu/muse-vscode-bridge/releases)。**v0.4.0 已投入日常使用**：真实 VS Code 端到端联调通过，侧边栏对话面板（气泡、已读回执、分段流式、中继地址可配置）、relay 管理网页与 SQLite 存储均已上线；写文件与跑命令仍在规划中（带本地确认）。
+设计细节见 [docs/DESIGN.md](docs/DESIGN.md)、线协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)、**使用说明见 [docs/USAGE.md](docs/USAGE.md)**，各版本安装包在 [Releases 页](https://github.com/MoRijiu/muse-vscode-bridge/releases)。**v0.6.1 已投入日常使用**：真实 VS Code 端到端联调通过，侧边栏对话面板（气泡、已读回执、分段流式、中继地址可配置）、relay 管理网页与 SQLite 存储均已上线；写文件已落地（设置开关 + 逐次本地 diff 确认，默认关），跑命令仍在规划中（白名单 + 本地确认）。
 
 > 非官方社区项目，与 Meta 无隶属、背书关系。
 

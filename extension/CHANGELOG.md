@@ -1,0 +1,280 @@
+# Changelog · 变更日志
+
+All notable changes to the Muse Bridge for VS Code extension.
+Versions follow the repository's
+[GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases).
+
+本插件的重要变更记录，版本与仓库的
+[GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
+一一对应。
+
+## 0.6.1
+
+- **Device identity is generated automatically — no fill-in pairing.**
+  On first connect the extension creates its device id and key locally,
+  stores the key in SecretStorage, registers only the key's SHA-256
+  hash, and waits for owner approval. The generate-vs-paste choice and
+  the id/key prompts are gone from the default flow; pasting an existing
+  key survives only as the deliberately invoked *Use Existing Device
+  Key (Advanced)* command.
+- Marketplace listing is now fully bilingual: localised
+  `package.nls.json` / `package.nls.zh-cn.json` strings, a bilingual
+  README, and this changelog.
+
+- **设备身份全自动生成，配对不再填任何东西。** 首次连接时插件在本地
+  生成设备编号与密钥，密钥存入 SecretStorage，注册时只上报密钥的
+  SHA-256 哈希，然后等待所有者批准。“生成还是粘贴”的选择和填编号/
+  密钥的输入框已从默认流程移除；粘贴已有密钥只保留为需手动调用的
+  “使用已有设备密钥（高级）”命令。
+- 市场门面全面双语化：`package.nls.json` / `package.nls.zh-cn.json`
+  本地化字符串、双语 README 与本变更日志。
+
+## 0.6.0
+
+- **Phase 2 — local-confirmed file writes.** New tools `write_file`,
+  `edit_file` (exact-match, exactly once) and `delete_file`, gated by
+  the new `museBridge.allowWrites` setting (default off). Every change
+  opens a diff in VS Code and is applied only after you approve it in
+  the modal dialog; rejection or a five-minute timeout writes nothing.
+  Paths are confined to the workspace, content is text-only and capped
+  at 512 KB, and `.git` is never touched.
+- Relay tool-call timeout ceiling raised from 120 s to 330 s so a
+  pending local confirmation is never cut off mid-decision.
+
+- **第二阶段——本地确认写文件。** 新增 `write_file`、`edit_file`
+  （精确匹配、必须恰好一处）、`delete_file` 三个工具，由新设置
+  `museBridge.allowWrites` 把关（默认关）。每处改动都先在 VS Code
+  里打开 diff，只有你在弹窗里点批准才落盘；拒绝或五分钟超时什么都
+  不写。路径限定在工作区内、只许文本、上限 512 KB、永不碰 `.git`。
+- 中继的工具调用超时上限由 120 秒提到 330 秒，本地确认不会再被
+  中途掐断。
+
+## 0.5.5
+
+- **Live Markdown preview in the composer**: a preview strip above the
+  textarea renders your draft with the same parser as messages, pauses
+  during IME composition, and clears on send.
+- **Copy buttons survive their flash**: the root cause of copy buttons
+  "disappearing" was an unsized check icon blowing up the button; the
+  flash now swaps only an inner label span and all glyphs are pinned
+  to 12 px.
+
+- **输入框实时 Markdown 预览**：输入框上方新增预览带，用与消息相同
+  的解析器实时渲染草稿；拼音输入法组字期间暂停刷新，发送后自动
+  清空。
+- **复制按钮点完不再“消失”**：根因是对勾图标没设尺寸把按钮撑爆；
+  现在闪烁只替换按钮内的文字区，图标一律钉死 12 px。
+
+## 0.5.4
+
+- **One assistant card per whole reply.** A reply that streams in as
+  several paragraphs, code blocks and tables now grows inside a single
+  card instead of fragmenting into one card per block; different tasks
+  still get separate cards.
+
+- **一条回复一张卡。** 流式返回的多段文字、代码块和表格都装进同一
+  张卡里长出来，不再一段一张卡；不同任务的回复仍然分卡。
+
+## 0.5.3
+
+- Assistant bubbles use the full panel width (4 px right margin) and
+  are rendered as clearly visible cards (contrasting surface, border,
+  rounded corners).
+- Wrap audit: no more mid-token breaking — code blocks never wrap
+  (horizontal scroll instead), inline code never wraps, prose breaks
+  only at word boundaries.
+- Tables size to their content and scroll horizontally instead of
+  being crushed.
+- Code blocks gain hover buttons: **Copy** and **Wrap toggle**
+  (per block).
+- Blockquotes restyled: the left accent bar is gone, replaced by a
+  quiet tinted block.
+- Your own messages now render the Markdown you typed (sending and
+  copying still use the raw text).
+- The "完成" footer after completed replies is removed (failures still
+  show their reason).
+- The composer can be dragged taller (64 px to 60% of the panel).
+
+- 助手气泡占满面板宽度（右侧只留 4 px），并做成真正看得见的卡片
+  （对比底色、描边、圆角）。
+- 折行审计：全面禁止词内硬断——代码块不折行（改横向滚动）、行内
+  代码不折行、普通文字只在词间断行。
+- 表格按内容宽度排版，太宽横向滚动，不再被挤碎。
+- 代码块新增悬浮双按钮：**复制**与**自动换行**（逐块切换）。
+- 引用块去掉左侧竖线，改成低调的底色块。
+- 你发的消息也按 Markdown 渲染显示（发送与复制仍用原文）。
+- 撤掉回复后多余的“完成”字样（失败仍显示原因）。
+- 输入框可拖动调高（64 px 到面板高度的六成）。
+
+## 0.5.2
+
+- Chat-style time lines above each message (hover chips removed):
+  `HH:mm` today, `M月D日 HH:mm` otherwise.
+- Each streamed section initially became its own assistant bubble
+  (superseded by 0.5.4's one-card-per-reply).
+- Smooth scrolling when new content arrives.
+- Pipe tables render as real tables (alignment, themed borders), and
+  the stream splitter never cuts a table in half.
+- Header spacing fix for the relay/device meta line.
+- Blockquotes plus a parser audit: horizontal rules, strikethrough,
+  italics, links (http/https only, opened via the host), images as
+  placeholders, one level of list nesting, and task lists.
+
+- 每条消息上方改成聊天式小灰时间行（去掉悬浮标签）：今天显示
+  `HH:mm`，往日带日期。
+- 流式分段最初各自成气泡（已被 0.5.4 的“一条回复一张卡”取代）。
+- 新内容到达时平滑滚动。
+- 管道表格渲染成真表格（对齐、主题边框），流式切分不会切断表格。
+- 顶栏 Relay/Device 信息行的间距修正。
+- 引用块与解析器审计补齐：分隔线、删除线、斜体、链接（仅
+  http/https、经宿主打开）、图片占位、列表嵌套一层、任务列表。
+
+## 0.5.1
+
+- Empty or whitespace-only drafts can no longer be sent: the send
+  button greys out, Enter is a no-op, and the host guards the same
+  rule.
+- Toast notifications removed; all feedback moves into the panel as
+  dismissible inline notices.
+- The completion footer is reduced to just "完成" (removed entirely in
+  0.5.3).
+
+- 空内容或纯空白不能再发送：发送按钮置灰、Enter 无效，宿主侧同步
+  拦截。
+- 移除 toast 通知；所有反馈改到面板内以可关闭的内联提示呈现。
+- 完成页脚精简为仅“完成”二字（0.5.3 已整体撤掉）。
+
+## 0.5.0
+
+- **Device self-registration with owner approval.** The extension
+  generates its device id and key locally and registers only the
+  key's SHA-256 hash; new devices are `pending` with zero capabilities
+  (task submission and WebSocket refused) until the owner approves
+  them in the admin console or via Muse. `GET /v1/devices/me` lets
+  the extension poll its own status; a *Reset Device Identity* command
+  starts over. Existing admin-provisioned devices keep working.
+- Muse side: `bridge.py progress` accepts `--file` / stdin, so
+  streamed code keeps its exact whitespace and indentation.
+
+- **设备自注册 + 所有者批准。** 插件在本地生成设备编号与密钥，注册
+  时只上报密钥的 SHA-256 哈希；新设备为 `pending` 零能力状态（不
+  能提交任务、WebSocket 被拒），所有者在管理网页或经 Muse 批准后
+  才激活。插件可通过 `GET /v1/devices/me` 轮询自身状态；另有“重置
+  设备身份”命令。旧的管理员预置设备不受影响。
+- Muse 侧：`bridge.py progress` 支持 `--file` / 标准输入，流式
+  发送的代码从此保住原样空格与缩进。
+
+## 0.4.2
+
+- Hover **time chips** replace the timestamp tooltip (shown at the
+  bubble corner while hovering).
+- Whitespace fidelity hardening with regression tests, after streamed
+  code was found to lose its indentation before it ever reached the
+  panel.
+
+- 悬浮**时间小标签**取代原来的 tooltip（悬停时出现在气泡角上）。
+- 空格保真加固并补回归测试——此前发现流式代码在到达面板之前就
+  丢了缩进。
+
+## 0.4.1
+
+- Formatted, block-level streaming: settled blocks never re-render,
+  and when a task completes the panel keeps the full streamed body
+  instead of replacing it with the short summary.
+- Hover timestamps, a consistent spacing scale, and copy support
+  (per-bubble copy, copy-all as Markdown).
+- Relay: streamed progress chunks are joined with exactly one
+  paragraph break, so multi-section answers no longer run together.
+
+- 格式化分段流式：已定稿的段落不再重渲染；任务完成时保留流式
+  正文全文，不再被简短摘要替换。
+- 悬停时间戳、统一的间距刻度、复制支持（逐气泡复制、一键复制
+  全部为 Markdown）。
+- 中继：流式进度段落之间以恰好一个空行拼接，多段回答不再糊成
+  一团。
+
+## 0.4.0
+
+- Chat-polished panel: incremental append-only streaming (no
+  re-layout flicker), chat bubbles, read receipts (sent → read /
+  working → done), and chat keys — Enter sends, Shift+Enter /
+  Ctrl+Enter inserts a newline.
+- The relay URL becomes a setting (`museBridge.relayUrl`, default
+  `https://bridge.test.morijiu.cn`) with a gear shortcut in the panel
+  header; changing it reconnects automatically.
+- A full bilingual usage guide lands in `docs/USAGE.md`.
+
+- 面板聊天化打磨：增量只追加流式渲染（不再重排闪烁）、对话气泡、
+  已读回执（已发送 → 已读 · 处理中 → 已完成）、聊天按键（Enter
+  发送，Shift+Enter / Ctrl+Enter 换行）。
+- 中继地址成为设置项（`museBridge.relayUrl`，默认
+  `https://bridge.test.morijiu.cn`），面板顶栏带齿轮直达设置；
+  改地址自动断开重连。
+- 仓库补齐双语使用说明 `docs/USAGE.md`。
+
+## 0.3.0
+
+- Chunked progress streaming: Muse posts progress sections while it
+  works (`POST /v1/tasks/:id/progress`, up to 8,000 characters per
+  chunk), and the answer grows section by section in the panel —
+  chunked, not per-character.
+- Codex-style conversation panel: slim header, user bubbles with
+  left-aligned plain-text answers, a safe markdown-lite renderer, a
+  rounded composer with an active-file chip, 2-second polling while a
+  task runs, and a breathing activity indicator.
+
+- 分段流式：Muse 干活时分段推送进度（`POST /v1/tasks/:id/progress`，
+  每段上限 8,000 字符），答案在面板里一段段长出来——是分段流，
+  不是逐字流。
+- Codex 风对话面板：瘦顶栏、用户气泡 + 左对齐纯文本正文、安全的
+  markdown-lite 渲染、带当前文件标签的圆角输入框、任务进行中
+  2 秒刷新、呼吸点活动指示。
+
+## 0.2.0
+
+- Sidebar Tasks panel in the extension: connection status, task
+  composer, task history with results, refreshed every 5 seconds.
+- Relay admin console at `/admin`: sign in with the admin token to see
+  device online status and the task stream, and to revoke devices.
+- Relay storage moves to SQLite (`node:sqlite`, WAL, zero
+  dependencies); existing JSON data is imported once on first start
+  and kept as a `.migrated.bak` backup.
+- `GET /v1/tasks` becomes dual-scope: admins see everything, a device
+  sees only its own tasks.
+
+- 插件侧边栏任务面板：连接状态、任务输入框、带结果的任务历史，
+  每 5 秒自动刷新。
+- 中继管理网页 `/admin`：用管理员令牌登录，可看设备在线状态与
+  任务流水，并可吊销设备。
+- 中继存储升级为 SQLite（`node:sqlite`、WAL、零依赖）；旧 JSON
+  数据首次启动自动导入，原文件留 `.migrated.bak` 备份。
+- `GET /v1/tasks` 双作用域：管理员看全部，设备只看自己的。
+
+## 0.1.0
+
+- First working bridge, verified end-to-end on a real VS Code:
+  - **Relay** — device registry (one key per device, only the SHA-256
+    hash stored, revocable), three credential scopes (admin / Muse /
+    device), a task inbox with atomic claim and expiry reclaim, and
+    WebSocket tool routing.
+  - **Muse side** — the `bridge.py` helper CLI and a polling hook
+    that stays silent while the inbox is empty and wakes the agent
+    when a task arrives; `BRIDGE_RELAY_IP` pinned-IP dialing with full
+    TLS verification.
+  - **Extension** — five read-only tools (`list_files`, `read_file`,
+    `get_open_editors`, `get_diagnostics`, `search_text`), a
+    workspace path guard, the device key in SecretStorage, and a
+    status-bar connection indicator.
+  - GitHub Actions CI for all three components.
+
+- 第一版可用桥，真实 VS Code 端到端联调通过：
+  - **中继**——设备登记（一设备一钥、只存 SHA-256 哈希、可吊销）、
+    三作用域鉴权（admin / Muse / device）、任务收件箱（原子领取 +
+    过期回收）、WebSocket 工具路由。
+  - **Muse 侧**——`bridge.py` 助手 CLI 与巡检 hook（收件箱空时
+    静默、有任务才唤醒）；`BRIDGE_RELAY_IP` 钉 IP 拨号且 TLS 校验
+    不降级。
+  - **插件**——五个只读工具（`list_files`、`read_file`、
+    `get_open_editors`、`get_diagnostics`、`search_text`）、工作区
+    路径围栏、设备 key 存 SecretStorage、状态栏连接状态。
+  - 三组件 GitHub Actions CI 全绿。

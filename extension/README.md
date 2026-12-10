@@ -1,140 +1,278 @@
-# Muse Bridge for VS Code (extension)
+# Muse Bridge for VS Code
 
-The local half of [muse-vscode-bridge](https://github.com/MoRijiu/muse-vscode-bridge):
-it connects this VS Code window to a relay **you** control, answers
-tool calls from your Muse personal assistant, and lets you
-send tasks to Muse from the editor. Architecture and security model:
-[`../docs/DESIGN.md`](../docs/DESIGN.md); wire contract:
-[`../docs/PROTOCOL.md`](../docs/PROTOCOL.md).
+**English** | [简体中文](#简体中文)
 
-> Unofficial community project. Not affiliated with Meta.
+Let your Muse personal assistant work inside the VS Code workspace on
+your own machine — listing and reading files, checking diagnostics,
+searching code, and, only if you opt in, proposing file changes that
+you approve one by one in a local diff. Everything runs through a
+relay **you** control; nothing listens on your machine and no port
+needs opening.
 
-## Scope
+> **Unofficial community project.** Not affiliated with, endorsed by,
+> or supported by Meta or Microsoft. "Muse" is a product of Meta
+> Platforms, Inc.; this extension only builds on publicly available
+> Muse mechanisms.
+
+## How it works
+
+Three parts:
+
+| Part | Where it runs | What it does |
+| --- | --- | --- |
+| **This extension** | Your computer, inside VS Code | Answers your Muse's tool calls against the open workspace, and gives you a chat panel to send tasks and read streamed answers. |
+| **Relay** | A server you control (a hosted test relay is the default) | Device registry, task inbox, and a message bus that forwards tool calls to the online extension and returns results. It forwards only — it never persists your code. |
+| **Muse side** | Your Muse's computer | A small hook polls the task inbox and wakes your Muse only when a task arrives; the woken agent calls this extension's tools through the relay. |
+
+Full architecture: [`docs/DESIGN.md`](https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/DESIGN.md) ·
+wire protocol: [`docs/PROTOCOL.md`](https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/PROTOCOL.md) ·
+user guide: [`docs/USAGE.md`](https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md)
+
+## Pairing: no codes to type
+
+There is nothing to fill in. The first time you connect, the extension
+**generates its own device identity on your machine**:
+
+1. It creates a device id and a device key locally and keeps the key in
+   VS Code **SecretStorage** — it is never written to settings, files,
+   or logs.
+2. It registers the device with the relay, sending only the
+   **SHA-256 hash** of the key. The relay never sees or stores the key
+   itself.
+3. A new device starts out **pending, with zero capabilities**: it
+   cannot submit tasks and its connection is refused until the relay
+   owner approves it (in the relay's admin console, or by asking their
+   Muse to approve it).
+4. The panel shows the device id (read-only) and a "waiting for
+   approval" state; once approved, it connects automatically.
+
+One key per device, and any device can be **revoked at any time** on
+the relay — its key stops working immediately.
+
+## Tools
 
 Five read-only tools, always available:
 
 | Tool | What it returns |
 | --- | --- |
 | `list_files` | Workspace files by glob (relative paths, capped at 500) |
-| `read_file` | File contents by line range (`offset`/`limit`, 0-based lines, capped at ~64 KB) |
+| `read_file` | File contents by line range (capped at ~64 KB) |
 | `get_open_editors` | Visible editors, the active file and current selections |
-| `get_diagnostics` | Errors/warnings for the workspace or one file |
+| `get_diagnostics` | Errors and warnings for the workspace or one file |
 | `search_text` | Literal text matches across the workspace (capped at 100) |
 
-Three write tools, **off by default** (Phase 2, DESIGN.md §4–§5):
+Three write tools, **off by default**:
 
 | Tool | What it does |
 | --- | --- |
-| `write_file` | Create a file or fully overwrite one (`path`, `content`) |
-| `edit_file` | Replace an `old_string` matching exactly once (`path`, `old_string`, `new_string`) |
-| `delete_file` | Delete a file (`path`) |
+| `write_file` | Create a file or fully overwrite one |
+| `edit_file` | Replace a string that must match exactly once |
+| `delete_file` | Delete a file (trash first, permanent fallback) |
 
-Write tools only exist when you set `museBridge.allowWrites: true`,
-and even then every single change opens a diff in this VS Code and is
-applied only when you approve it in the modal dialog (deletes confirm
-with path + size). No approval within five minutes, or a rejection,
-writes nothing — and there is no auto-approve. Every path a tool call
-asks for is confined to the open workspace folders; writes are
-text-only, capped at 512 KB, and never touch `.git`. Terminal commands
-remain a later phase (allowlist + local confirmation).
+Write tools exist only when you set `museBridge.allowWrites: true` —
+and even then, **every single change opens a diff in your VS Code and
+is applied only when you approve it** in the modal dialog (deletes
+confirm with path + size). No decision within five minutes, or a
+rejection, writes nothing. There is no auto-approve and no
+session-wide blanket approval. Writes are confined to the open
+workspace folders, are text-only, capped at 512 KB, and never touch
+`.git`. Terminal command execution does not exist yet; it is planned
+behind an allowlist plus local confirmation.
 
-## Configuration
+## The panel
 
-1. **Create a device on your relay** (operator step, with the relay's
-   admin token):
+The **Muse Bridge** activity-bar icon opens a chat panel: send a task
+(instruction plus the active file/selection as context), watch the
+answer stream in paragraph by paragraph, and read the history of this
+device's tasks. Your messages render the Markdown you typed; Muse's
+answers arrive as one card per reply with safe Markdown rendering
+(tables, code blocks with copy / wrap-toggle buttons, quotes, task
+lists). **Enter** sends, **Shift+Enter** inserts a newline, and the
+composer can be dragged taller and shows a live Markdown preview while
+you type. A read receipt under your message tracks it: sent → read /
+working → done.
 
-   ```bash
-   curl -X POST https://bridge.example.com/v1/devices \
-     -H "Authorization: Bearer <BRIDGE_ADMIN_TOKEN>" \
-     -H 'content-type: application/json' \
-     -d '{"label":"home laptop"}'
-   # → { "device_id": "dev_…", "device_key": "mvb_…", "label": "home laptop" }
-   ```
+## Install
 
-   The `device_key` is shown **once** — the relay stores only its hash.
+**Requirements:** VS Code `^1.95`, and a Muse personal assistant set
+up on the other side of the relay.
 
-2. **Set it in VS Code.** Run **Muse Bridge: Connect / Reconnect** from
-   the Command Palette; the extension prompts for:
-   - relay URL → saved as `museBridge.relayUrl`
-   - device id → saved as `museBridge.deviceId`
-   - device key → saved in VS Code **SecretStorage** (never in settings)
+1. **Install the extension** — from the Visual Studio Marketplace
+   (search for "Muse Bridge for VS Code", publisher `morijiu`), or
+   download the `.vsix` from the
+   [GitHub Releases page](https://github.com/MoRijiu/muse-vscode-bridge/releases)
+   and use **Extensions: Install from VSIX…**.
+2. **Open the Muse Bridge panel** (activity-bar icon). It connects to
+   the default hosted test relay and registers this device
+   automatically — see [Pairing](#pairing-no-codes-to-type) above.
+3. **Get the device approved** by the relay owner, and start sending
+   tasks.
 
-   Or set the two settings yourself and let the command prompt only for
-   the key:
+**Self-hosting the relay is optional.** The relay is a small Node.js
+service in the same repository (`relay/`); deployment is covered in
+the repo's [usage guide](https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md).
+Point the extension at your own relay with the `museBridge.relayUrl`
+setting — it reconnects automatically.
 
-   ```jsonc
-   {
-     "museBridge.relayUrl": "https://bridge.example.com",
-     "museBridge.deviceId": "dev_…",
-     "museBridge.mode": "read-only",
-     "museBridge.allowWrites": false // set true to let Muse propose writes (each still needs your local approval)
-   }
-   ```
+## Settings
 
-3. The status bar shows the connection state (connecting / connected /
-   offline with automatic reconnect, exponential backoff 1s → 30s).
-   **Muse Bridge: Show Log** opens the audit log: every tool call and
-   its outcome is recorded there.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `museBridge.relayUrl` | `https://bridge.test.morijiu.cn` | Base URL of the relay this device connects to. Change it to use your own relay; the change disconnects and reconnects automatically. |
+| `museBridge.allowWrites` | `false` | Allow Muse to propose file writes. Off by default; even when on, every change still needs your local diff approval. |
 
-## Sending a task
+(The `museBridge.deviceId` setting belongs to a legacy,
+admin-provisioned pairing flow — leave it empty; self-registered
+devices keep their id in SecretStorage.)
 
-Run **Muse Bridge: Send Task to Muse**, type the instruction, and the
-extension posts it to the relay task inbox with context (active file +
-current selection, if any). Your Muse picks it up from there; the
-extension polls the task and pops a notification with the result
-summary when it finishes.
+## Security model
 
-## Sidebar panel
-
-The **Muse Bridge** activity-bar icon opens the panel: a chat view of
-this device's tasks. Your instructions sit in right-aligned bubbles
-with a chat-style read receipt underneath (sent → read/working →
-done), and Muse's answers in left-aligned bubbles (headings, lists
-and code blocks rendered from a small safe markdown model). A composer
-is docked at the bottom — same submission path as the command — with a
-chip showing the active file that will be attached as context. Keys
-follow the usual chat convention: **Enter** sends, **Shift+Enter** /
-**Ctrl+Enter** inserts a newline. While Muse is working on a task,
-the panel polls faster and the answer streams in append-only (no
-re-layout flicker); one final markdown render replaces the streamed
-plain text when the task completes. The header shows the relay server
-currently in use and carries a gear button that opens the extension's
-settings. The webview is a pure renderer: all relay traffic and the
-device key stay in the extension host.
-
-## Which relay am I connected to?
-
-The `museBridge.relayUrl` setting is the single source of truth for
-the relay server address (default `https://bridge.test.morijiu.cn`).
-Edit it — via the panel's gear button or Settings — to point the
-extension at another relay; the extension disconnects and reconnects
-with the new address automatically.
-
-## Security notes
-
-- The extension only dials **out** (WebSocket to the relay); nothing
-  listens on your machine and no port needs opening.
-- The device key lives in SecretStorage only. It is never written to
-  settings or logs, and the log never contains file contents — only
-  tool names, short argument summaries and outcomes.
-- The relay cannot raise this extension's permission mode. Write tools
-  are off unless you enable `museBridge.allowWrites` locally, and each
-  write additionally needs your click on a local diff confirmation —
-  so a compromised relay or leaked Muse-side token still cannot write
+- **One key per device; only its SHA-256 hash ever leaves your
+  machine.** The relay stores hashes, never keys, and keys are
+  revocable at any time.
+- **New devices have zero capabilities** until the owner approves
+  them.
+- **Outbound only.** The extension dials out over WebSocket; nothing
+  listens on your machine.
+- **The relay never persists code contents**, and logs contain only
+  tool names, short argument summaries and outcomes — never file
+  contents or keys.
+- **The relay cannot raise this extension's permissions.** Writes are
+  gated by a local setting plus a per-change local diff approval, so a
+  compromised relay or a leaked Muse-side token still cannot write
   files or run commands through this extension.
-- Revoke a device at any time on the relay
-  (`DELETE /v1/devices/:id` with the admin token); its key stops working
-  immediately.
 
-## Development
+## License
 
-```bash
-cd extension
-npm install
-npm run compile   # tsc, zero errors expected
-npm test          # compiles + runs the pathGuard unit tests under node --test
-```
+MIT
 
-Then press F5 in VS Code to launch an Extension Development Host.
-Verification so far is compile + unit tests + API review; end-to-end
-runs against a live relay happen in an Extension Development Host.
+---
+
+## 简体中文
+
+**Muse Bridge for VS Code** —— 让你自己的 Muse 个人助理进入你本地
+VS Code 的工作区干活：列文件、读代码、查诊断、搜文本；如果你主动
+打开写入开关，它还能提出改文件的方案，但每一处改动都必须先在本地
+diff 里由你亲手点批准才落盘。所有流量都经过一台**由你掌控**的中继
+服务；你的机器上不开任何监听端口。
+
+> **非官方社区项目。** 与 Meta、微软均无隶属、背书或支持关系。
+> “Muse”是 Meta Platforms, Inc. 的产品；本插件只使用 Muse 公开
+> 提供的机制。
+
+### 它是怎么工作的
+
+三件套：
+
+| 组件 | 跑在哪 | 干什么 |
+| --- | --- | --- |
+| **本插件** | 你的电脑、VS Code 里 | 回答 Muse 对当前工作区的工具调用，并提供一个对话面板，让你发任务、看流式返回的答案。 |
+| **中继（Relay）** | 你可控的服务器（默认带一个官方托管的测试中继） | 设备登记、任务收件箱、消息转发：把工具调用转发给在线的插件、把结果带回来。它只转发，代码只过路不落盘。 |
+| **Muse 侧脚本** | 你的 Muse 所在的电脑 | 一个小 hook 轮询任务收件箱，有任务才唤醒 Muse；被唤醒的 Muse 经中继调用本插件的工具。 |
+
+完整架构见仓库的
+[`docs/DESIGN.md`](https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/DESIGN.md)，
+线协议见
+[`docs/PROTOCOL.md`](https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/PROTOCOL.md)，
+使用说明见
+[`docs/USAGE.md`](https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md)。
+
+### 配对：不用填任何码
+
+没有任何要你填的东西。第一次连接时，插件**在你本机自己生成设备
+身份**：
+
+1. 在本地生成设备编号和设备密钥，密钥只存进 VS Code 的
+   **SecretStorage**——绝不写进设置、文件或日志。
+2. 向中继注册设备时，只发送密钥的 **SHA-256 哈希**。中继永远看不到、
+   也存不到密钥本身。
+3. 新设备初始状态是**待批准、零能力**：不能提交任务、连接也会被拒，
+   直到中继的所有者在管理网页里批准它（或者让他的 Muse 代为批准）。
+4. 面板里会只读显示设备编号和“等待批准”状态；批准后自动连上。
+
+一台设备一把钥匙；任何设备都可以随时在中继侧**吊销**，吊销后密钥
+立即失效。
+
+### 工具清单
+
+五个只读工具，随时可用：
+
+| 工具 | 返回什么 |
+| --- | --- |
+| `list_files` | 按 glob 列工作区文件（相对路径，上限 500） |
+| `read_file` | 按行范围读文件内容（上限约 64 KB） |
+| `get_open_editors` | 当前可见的编辑器、活动文件和选区 |
+| `get_diagnostics` | 工作区或单个文件的错误与警告 |
+| `search_text` | 在工作区内按字面量搜文本（上限 100 条） |
+
+三个写工具，**默认关闭**：
+
+| 工具 | 做什么 |
+| --- | --- |
+| `write_file` | 新建文件或整文件覆写 |
+| `edit_file` | 替换一处必须恰好出现一次的字符串 |
+| `delete_file` | 删除文件（先进回收站，失败再永久删除） |
+
+只有把 `museBridge.allowWrites` 设为 `true`，写工具才存在——而且
+即使打开，**每一处改动都会先在这台 VS Code 里打开 diff，只有你
+点批准才落盘**（删除会以弹窗列出路径和大小让你确认）。五分钟内
+没决定、或你点了拒绝，就什么都不写。没有自动批准，也没有“本会话
+全部同意”。写入只许落在已打开的工作区文件夹内、只许文本文件、
+上限 512 KB、永不碰 `.git`。执行终端命令目前不存在，规划中（白
+名单 + 本地确认）。
+
+### 对话面板
+
+点活动栏的 **Muse Bridge** 图标打开对话面板：发任务（指令会带上
+当前文件/选区作上下文），看答案一段段流式长出来，翻这台设备的
+历史任务。你发的消息会按你打的 Markdown 渲染；Muse 的每条回复是
+一张卡片，安全渲染 Markdown（表格、带复制/自动换行按钮的代码块、
+引用、任务列表等）。**Enter** 发送，**Shift+Enter** 换行；输入框
+可以拖高，打字时上方有实时 Markdown 预览。你发的消息下方有已读
+回执：已发送 → 已读 · 处理中 → 已完成。
+
+### 安装
+
+**要求：** VS Code `^1.95`，并且中继另一头有一位已接好的 Muse
+个人助理。
+
+1. **安装插件**——在 Visual Studio Marketplace 搜“Muse Bridge for
+   VS Code”（发布者 `morijiu`），或从
+   [GitHub Releases 页](https://github.com/MoRijiu/muse-vscode-bridge/releases)
+   下载 `.vsix`，用 **Extensions: Install from VSIX…** 安装。
+2. **打开 Muse Bridge 面板**（活动栏图标）。它会连上默认的官方
+   托管测试中继并自动注册本设备——见上文[配对](#配对不用填任何码)。
+3. **让中继所有者批准这台设备**，然后就可以发任务了。
+
+**中继自托管是可选的。** 中继是同一仓库里一个小 Node.js 服务
+（`relay/`），部署方法见仓库的
+[使用说明](https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md)。
+把 `museBridge.relayUrl` 设置改成你自己的中继地址即可，插件会
+自动断开并按新地址重连。
+
+### 设置
+
+| 设置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `museBridge.relayUrl` | `https://bridge.test.morijiu.cn` | 本设备要连接的中继地址。改成你自己的中继即可，改完自动断开重连。 |
+| `museBridge.allowWrites` | `false` | 是否允许 Muse 提出写文件请求。默认关闭；即使打开，每处改动仍须你在本地 diff 里批准。 |
+
+（`museBridge.deviceId` 是旧版管理员预置配对流程的设置，留空即可；
+自注册设备的编号存在 SecretStorage 里。）
+
+### 安全模型
+
+- **一设备一钥，且离开你机器的只有密钥的 SHA-256 哈希。** 中继只
+  存哈希、永不存密钥；密钥可随时吊销。
+- **新设备零能力**，所有者批准后才解锁。
+- **只向外连。** 插件通过 WebSocket 主动拨出，你的机器上没有任何
+  监听。
+- **中继永不落盘代码内容**；日志只有工具名、简短参数摘要和结果，
+  绝不含文件内容或密钥。
+- **中继无法给插件提权。** 写入由本地设置 + 逐次本地 diff 批准
+  双重把关，所以即使中继被攻破、或 Muse 侧令牌泄露，也没法借
+  这个插件写文件或跑命令。
+
+### 许可证
+
+MIT
