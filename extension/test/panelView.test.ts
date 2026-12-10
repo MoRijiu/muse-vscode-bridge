@@ -297,7 +297,7 @@ test('parseMarkdownLite falls back to a paragraph when no valid separator follow
   assert.equal(prose[0].kind, 'paragraph');
 });
 
-test('a table between paragraphs is its own block (its own bubble)', () => {
+test('a table between paragraphs is its own block', () => {
   const blocks = parseMarkdownLite('前文段落\n\n| A |\n|---|\n| 1 |\n\n后文段落');
   assert.deepEqual(blocks.map((b) => b.kind), ['paragraph', 'table', 'paragraph']);
 });
@@ -860,7 +860,7 @@ test('composerKeyAction implements Enter-send / Shift+Enter / Ctrl+Enter newline
 test('buildPanelHtml has chat bubbles, receipts and the settings gear', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
   assert.ok(html.includes('user-bubble'), 'user bubble style');
-  assert.ok(html.includes('assistant-bubble'), 'assistant bubble style');
+  assert.ok(html.includes('assistant-card'), 'assistant card style');
   assert.ok(html.includes('receipt'), 'read receipt rendering');
   assert.ok(html.includes('id="settingsBtn"'), 'settings gear button');
   assert.ok(html.includes('openSettings'), 'gear button posts to the host');
@@ -886,15 +886,42 @@ test('buildPanelHtml shows chat time lines above the bubbles, no hover chips', (
   assert.ok(!/:hover \.time-line/.test(html), 'time lines are not hover-revealed');
 });
 
-test('buildPanelHtml renders each answer section as its own bubble', () => {
+test('buildPanelHtml renders one assistant card per reply, blocks inside it', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
-  assert.ok(html.includes('assistant-stack'), 'assistant sections stack in their own container');
-  assert.ok(html.includes('addAssistantBubble'), 'settled sections are appended as bubbles');
-  assert.match(html, /\.assistant-stack \{[^}]*flex-direction: column/);
-  assert.match(html, /\.assistant-stack \{[^}]*gap: 6px/,
-    'bubbles in a stack are separated by a clear vertical gap');
-  assert.ok(html.includes('insertBefore(bubble, rec.tailBubble)'),
-    'section bubbles land before the always-last tail bubble');
+  // v0.5.4 granularity correction: v0.5.2/v0.5.3 made every block
+  // its own card, fragmenting one reply into many cards. The card
+  // is now created exactly once per turn (in createTurn)…
+  assert.ok(html.includes('assistant-card'), 'assistant card style');
+  assert.ok(!html.includes('assistant-stack'), 'the per-block stack is gone');
+  assert.ok(!html.includes('assistant-bubble'), 'no per-block bubble class remains');
+  assert.ok(!html.includes('addAssistantBubble'), 'no per-block bubble factory remains');
+  assert.equal(html.split("el('div', 'assistant-card')").length - 1, 1,
+    'exactly one card element is created per turn');
+  // …and settled blocks append INTO that card's persistent .answer
+  // box, in order, through the single append helper.
+  assert.ok(html.includes('appendAnswerBlock'), 'blocks append through one helper');
+  assert.ok(html.includes('renderBlocks(rec.answerBox, [block])'),
+    'blocks render into the card’s answer box, in order');
+});
+
+test('v0.5.4: streaming prefixes and the final answer share the one card', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // Both the claimed (streaming) path and the done/failed path
+  // append through appendAnswerBlock — neither creates a card, so a
+  // multi-block answer streamed in prefixes and the final answer
+  // all live in the same single card.
+  assert.equal(html.split('appendAnswerBlock(rec, blocks[i])').length - 1, 2,
+    'streaming and final paths both append into the same card');
+  // A reset only empties the card's answer box in place; the card
+  // itself is never removed or recreated mid-stream.
+  assert.ok(html.includes("rec.answerBox.textContent = ''"),
+    'reset empties the answer box in place');
+  assert.ok(html.includes('rec.card.style.display'),
+    'card visibility is toggled, never rebuilt');
+  // Cards are born in createTurn, which runs once per task id
+  // (turns are keyed by id) — two tasks, two cards.
+  assert.ok(html.includes('turns.set(t.id, rec)'), 'turns are keyed by task id');
+  assert.ok(html.includes('rec = createTurn(t)'), 'one turn (and its one card) per task');
 });
 
 test('buildPanelHtml renders pipe tables as real tables', () => {
@@ -1032,28 +1059,29 @@ test('buildPanelHtml has the conversation layout: stream, composer, chip', () =>
   assert.ok(html.includes('toggleConnection'), 'toggle button posts to the host');
 });
 
-test('v0.5.3: assistant bubbles use the full conversation width', () => {
+test('v0.5.3: the assistant card uses the full conversation width', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
   // The v0.5.2 stack capped itself at 88% and every bubble capped at
-  // 88% of that — replies left a wide dead margin on the right.
-  assert.ok(!/\.assistant-stack \{[^}]*max-width/.test(html), 'stack has no width cap');
-  assert.match(html, /\.assistant-stack \{[^}]*align-self: stretch/);
-  assert.match(html, /\.assistant-stack \{[^}]*margin-right: 4px/);
-  assert.match(html, /\.assistant-bubble \{[^}]*max-width: 100%/);
+  // 88% of that — replies left a wide dead margin on the right. The
+  // single card (v0.5.4) stretches the full width instead.
+  assert.match(html, /\.assistant-card \{[^}]*align-self: stretch/);
+  assert.match(html, /\.assistant-card \{[^}]*margin-right: 4px/);
+  assert.ok(!/\.assistant-card \{[^}]*max-width/.test(html), 'card has no width cap');
   // User bubbles keep their content-hugging cap.
   assert.match(html, /\.bubble \{[^}]*max-width: 88%/);
 });
 
-test('v0.5.3: assistant bubbles are visible cards, not bare text', () => {
+test('v0.5.3: the assistant card is a visible card, not bare text', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
   // v0.5.2's bubbles existed structurally but their editorWidget
   // background matched the panel in the user's theme — replies read
-  // as plain text. The card now uses the input background (a surface
+  // as plain text. The card uses the input background (a surface
   // that differs from the side bar on light and dark themes) plus a
   // defining border even where the colours happen to be close.
-  assert.match(html, /\.assistant-bubble \{[^}]*background: var\(--vscode-input-background\)/);
-  assert.match(html, /\.assistant-bubble \{[^}]*border: 1px solid var\(--vscode-panel-border/);
-  assert.match(html, /\.assistant-bubble \{[^}]*border-radius: 10px/);
+  assert.match(html, /\.assistant-card \{[^}]*background: var\(--vscode-input-background\)/);
+  assert.match(html, /\.assistant-card \{[^}]*border: 1px solid var\(--vscode-panel-border/);
+  assert.match(html, /\.assistant-card \{[^}]*border-radius: 10px/);
+  assert.match(html, /\.assistant-card \{[^}]*padding: 8px 10px/);
   // The user bubble keeps its accent treatment and stays distinct.
   assert.match(html, /\.user-bubble \{[^}]*background: var\(--vscode-button-background\)/);
 });
