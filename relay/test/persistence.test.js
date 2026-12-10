@@ -1,0 +1,158 @@
+// Persistence tests for the SQLite store: restart durability, the
+// one-time JSON -> SQLite migration, and claim atomicity.
+// Run: npm test   (node --test)
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRelay, hashKey } from '../src/server.js';
+
+const ADMIN = 'admin-token-for-tests';
+const MUSE = 'muse-token-for-tests';
+
+async function startRelay(config) {
+  const relay = createRelay({ adminToken: ADMIN, museToken: MUSE, ...config });
+  const addr = await relay.listen(0, '127.0.0.1');
+  return { relay, base: `http://127.0.0.1:${addr.port}` };
+}
+
+async function api(base, method, path, { token, body } = {}) {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+test('devices and tasks survive a relay restart on the same DB file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-sqlite-'));
+  const dbFile = join(dir, 'relay.db');
+
+  let deviceKey;
+  let taskId;
+  {
+    const { relay, base } = await startRelay({ dbFile });
+    const created = await api(base, 'POST', '/v1/devices', {
+      token: ADMIN,
+      body: { label: 'durable laptop' },
+    });
+    assert.equal(created.status, 201);
+    deviceKey = created.data.device_key;
+
+    const task = await api(base, 'POST', '/v1/tasks', {
+      token: deviceKey,
+      body: { instruction: 'persist me', context: { file: 'src/x.ts' } },
+    });
+    assert.equal(task.status, 201);
+    taskId = task.data.id;
+    await relay.close();
+  }
+  assert.ok(existsSync(dbFile));
+
+  {
+    const { relay, base } = await startRelay({ dbFile });
+    const devices = await api(base, 'GET', '/v1/devices', { token: ADMIN });
+    assert.equal(devices.data.devices.length, 1);
+    assert.equal(devices.data.devices[0].label, 'durable laptop');
+
+    // The pre-restart device key still authenticates (hash was stored).
+    const fetched = await api(base, 'GET', `/v1/tasks/${taskId}`, { token: deviceKey });
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.data.instruction, 'persist me');
+    assert.deepEqual(fetched.data.context, { file: 'src/x.ts' });
+
+    const inbox = await api(base, 'GET', '/v1/inbox', { token: MUSE });
+    assert.equal(inbox.data.tasks.length, 1);
+    await relay.close();
+  }
+});
+
+test('legacy JSON is imported once, renamed aside, and never re-imported', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-migrate-'));
+  const dataFile = join(dir, 'relay.json');
+  const dbFile = join(dir, 'relay.db'); // derived exactly like index.js does
+  const plainKey = 'mvb_legacy-test-key';
+  const legacy = {
+    devices: [
+      {
+        id: 'dev_legacy1',
+        label: 'legacy laptop',
+        keyHash: hashKey(plainKey),
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastSeenAt: null,
+        revoked: false,
+      },
+    ],
+    tasks: [
+      {
+        id: 'task_legacy1',
+        device_id: 'dev_legacy1',
+        instruction: 'from the json era',
+        context: null,
+        status: 'done',
+        created_at: '2026-01-01T00:01:00.000Z',
+        claimed_at: '2026-01-01T00:02:00.000Z',
+        result: { status: 'done', summary: 'old result', at: '2026-01-01T00:03:00.000Z' },
+        updated_at: '2026-01-01T00:03:00.000Z',
+      },
+    ],
+  };
+  writeFileSync(dataFile, JSON.stringify(legacy));
+
+  {
+    const { relay, base } = await startRelay({ dataFile, dbFile });
+    const devices = await api(base, 'GET', '/v1/devices', { token: ADMIN });
+    assert.equal(devices.data.devices.length, 1);
+    assert.equal(devices.data.devices[0].device_id, 'dev_legacy1');
+
+    const fetched = await api(base, 'GET', '/v1/tasks/task_legacy1', { token: plainKey });
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.data.result.summary, 'old result');
+    await relay.close();
+  }
+
+  // The JSON file was renamed aside, not deleted, contents intact.
+  assert.ok(!existsSync(dataFile));
+  const bak = `${dataFile}.migrated.bak`;
+  assert.ok(existsSync(bak));
+  assert.equal(JSON.parse(readFileSync(bak, 'utf8')).devices[0].id, 'dev_legacy1');
+  assert.ok(existsSync(dbFile));
+
+  {
+    // Restart: nothing to import (source is gone), data still singular.
+    const { relay, base } = await startRelay({ dataFile, dbFile });
+    const devices = await api(base, 'GET', '/v1/devices', { token: ADMIN });
+    assert.equal(devices.data.devices.length, 1);
+    const tasks = await api(base, 'GET', '/v1/tasks', { token: ADMIN });
+    assert.equal(tasks.data.tasks.length, 1);
+    await relay.close();
+  }
+});
+
+test('concurrent claims: exactly one wins, the other conflicts', async () => {
+  const { relay, base } = await startRelay({});
+  const created = await api(base, 'POST', '/v1/devices', { token: ADMIN, body: { label: 'racer' } });
+  const task = await api(base, 'POST', '/v1/tasks', {
+    token: created.data.device_key,
+    body: { instruction: 'claim me once' },
+  });
+  const taskId = task.data.id;
+
+  const [a, b] = await Promise.all([
+    api(base, 'POST', `/v1/tasks/${taskId}/claim`, { token: MUSE }),
+    api(base, 'POST', `/v1/tasks/${taskId}/claim`, { token: MUSE }),
+  ]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+
+  const fetched = await api(base, 'GET', `/v1/tasks/${taskId}`, { token: MUSE });
+  assert.equal(fetched.data.status, 'claimed');
+  assert.ok(fetched.data.claimed_at);
+  await relay.close();
+});
