@@ -30,11 +30,16 @@ This mirrors two mechanisms that already work in production elsewhere: Muse **ho
 
 ## Status
 
-🚧 **Design / MVP stage.** The architecture is settled — see [docs/DESIGN.md](docs/DESIGN.md). The MVP is read-only first:
+🛠️ **MVP implemented (v0.1.0).** All three components are in the repo and
+covered by automated tests; a live end-to-end run against a real VS Code
+install is the next milestone. See [docs/DESIGN.md](docs/DESIGN.md) for
+the architecture and [docs/PROTOCOL.md](docs/PROTOCOL.md) for the wire
+protocol.
 
-1. Extension + relay + Muse-side hook/connector: list files, read files, get diagnostics — end to end.
-2. Write support behind a local diff confirmation in VS Code.
-3. Terminal commands behind an allowlist and local confirmation.
+1. ✅ Extension + relay + Muse-side hook/helper: list files, read files,
+   open editors, diagnostics, text search — read-only.
+2. ⏳ Write support behind a local diff confirmation in VS Code.
+3. ⏳ Terminal commands behind an allowlist and local confirmation.
 
 ## Security model (non-negotiable)
 
@@ -90,7 +95,7 @@ Muse 住在云端：有长期记忆、有自己的电脑、能跑定时任务和
 - **后端中继**：你自己可控的服务器，只做设备登记、任务收件箱和工具调用转发，代码只过路不落盘；
 - **Muse 侧脚本**：一个 hook 每几秒瞄一眼任务收件箱，空就静默，有任务才唤醒 Muse；被唤醒的 Muse 通过连接器调用插件的工具干活。
 
-设计细节见 [docs/DESIGN.md](docs/DESIGN.md)。当前处于设计 / MVP 阶段，先跑通只读三件套，再加写与执行。
+设计细节见 [docs/DESIGN.md](docs/DESIGN.md)、线协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。**MVP 三件套已实现并带自动化测试**（只读工具集），下一步是在真实 VS Code 里端到端联调；之后再加带本地确认的写文件与跑命令。
 
 > 非官方社区项目，与 Meta 无隶属、背书关系。
 

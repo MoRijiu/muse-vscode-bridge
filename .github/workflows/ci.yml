@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: relay
+        run: npm install --no-audit --no-fund
+      - working-directory: relay
+        run: npm test
+
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: extension
+        run: npm install --no-audit --no-fund
+      - working-directory: extension
+        run: npm run compile
+      - working-directory: extension
+        run: npm test
+
+  muse-side:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - working-directory: muse-side
+        run: python -m unittest discover -s test -v
+      - run: bash -n muse-side/hook/bridge-watch.sh
