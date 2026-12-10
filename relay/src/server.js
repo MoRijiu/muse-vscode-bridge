@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { Store } from './store.js';
+import { ADMIN_PAGE_HTML, LANDING_PAGE_HTML } from './adminConsole.js';
 
 const CLAIM_STALE_MS = 10 * 60 * 1000;
 const CALL_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -58,6 +59,11 @@ export function createRelay(config = {}) {
     const data = JSON.stringify(body);
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(data);
+  }
+
+  function sendHtml(res, status, html) {
+    res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(html);
   }
 
   function readBody(req) {
@@ -187,6 +193,16 @@ export function createRelay(config = {}) {
       return sendJson(res, 200, { ok: true, devices_online: connections.size });
     }
 
+    // Static operator pages. They contain no data themselves; every API
+    // they call still requires the matching credential scope.
+    if (method === 'GET' && path === '/') {
+      return sendHtml(res, 200, LANDING_PAGE_HTML);
+    }
+
+    if (method === 'GET' && path === '/admin') {
+      return sendHtml(res, 200, ADMIN_PAGE_HTML);
+    }
+
     if (method === 'POST' && path === '/v1/devices') {
       if (!authAdmin(req)) return sendJson(res, 403, { error: 'forbidden' });
       let body;
@@ -255,13 +271,31 @@ export function createRelay(config = {}) {
     }
 
     if (method === 'GET' && path === '/v1/tasks') {
+      // Task listing, two scopes (see PROTOCOL.md):
+      // - admin token: every task, newest first, for the operator
+      //   console. ?limit= caps the result (default 50, max 200).
+      // - device key: only that device's own tasks, newest first,
+      //   for the extension's task-history panel.
+      // Any other credential is rejected.
+      if (authAdmin(req)) {
+        recycleStaleClaims();
+        const parsed = Number.parseInt(url.searchParams.get('limit') || '', 10);
+        const limit = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 200) : 50;
+        const tasks = store
+          .listTasks()
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))
+          .slice(0, limit);
+        return sendJson(res, 200, { tasks });
+      }
       const device = authDevice(req);
-      if (!device) return sendJson(res, 401, { error: 'unauthorized' });
-      const tasks = store
-        .listTasks()
-        .filter((t) => t.device_id === device.id)
-        .sort((a, b) => b.created_at.localeCompare(a.created_at));
-      return sendJson(res, 200, { tasks });
+      if (device) {
+        const tasks = store
+          .listTasks()
+          .filter((t) => t.device_id === device.id)
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        return sendJson(res, 200, { tasks });
+      }
+      return sendJson(res, 403, { error: 'forbidden' });
     }
 
     if (method === 'GET' && path === '/v1/inbox') {

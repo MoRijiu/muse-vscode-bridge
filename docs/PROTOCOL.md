@@ -20,6 +20,13 @@ cross-scope use with 403.
 ### Health
 `GET /health` → `{ "ok": true, "devices_online": <int> }` (no auth).
 
+### Operator console
+`GET /` is a minimal landing page and `GET /admin` serves a self-contained
+admin console (static HTML, no data of its own). The console calls the
+APIs above with the admin token, which it keeps only in the browser tab's
+session storage; the pages themselves are public to load and every data
+endpoint keeps its existing auth.
+
 ### Devices (admin)
 - `POST /v1/devices` `{ "label": "home laptop" }`
   → `201 { "device_id", "device_key", "label" }` — the key is returned
@@ -40,9 +47,12 @@ cross-scope use with 403.
   `{ "status": "done" | "failed", "summary": "…" }` → final state.
 - `GET /v1/tasks/:id` (device key of the owning device, or Muse token)
   → current task state, so the extension can notify the user.
+- `GET /v1/tasks` (admin token) → `{ "tasks": [task, …] }`, all tasks,
+  newest first; `?limit=` caps the list (default 50, max 200). Backs the
+  operator console.
 - `GET /v1/tasks` (device key) → `{ "tasks": [task, …] }`, only the tasks
   owned by the authenticated device, newest first. Powers the extension's
-  task-history panel; other scopes are rejected with 401.
+  task-history panel. Other scopes are rejected with 403.
 
 Task object:
 ```json
