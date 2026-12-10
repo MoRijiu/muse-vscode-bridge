@@ -1,0 +1,16 @@
+node_modules/
+dist/
+out/
+*.vsix
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.vscode-test/
+__pycache__/
+*.pyc
+.venv/
+data/
+*.sqlite
+*.sqlite3
