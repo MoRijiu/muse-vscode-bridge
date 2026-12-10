@@ -1111,6 +1111,72 @@ test('v0.5.3: tables size to content and scroll instead of crushing', () => {
   assert.match(html, /\.answer th, \.answer td \{[^}]*overflow-wrap: break-word/);
 });
 
+test('v0.5.5: the composer carries a live Markdown preview strip above the textarea', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // The strip lives inside the composer, above the textarea, and
+  // starts hidden (the draft is empty).
+  assert.ok(html.includes('id="composerPreview"'), 'preview strip element');
+  assert.ok(html.includes('id="composerPreviewBody"'), 'preview render target');
+  assert.ok(html.indexOf('id="composerPreview"') < html.indexOf('id="instruction"'),
+    'the strip sits above the textarea');
+  // Capped at ~38% of the panel height, with its own vertical
+  // scroll, so a long draft never pushes the send controls away.
+  assert.match(html, /\.composer-preview \{[^}]*max-height: 38vh/);
+  assert.match(html, /\.composer-preview \{[^}]*overflow-y: auto/);
+  // Edits round-trip the draft to the host — which parses it with
+  // the one parseMarkdownLite — tagged with a sequence number, and
+  // only the response that still matches the latest request is
+  // drawn, through the same block renderer as messages.
+  assert.ok(html.includes("type: 'preview', seq, text"), 'draft posts to the host for parsing');
+  assert.ok(html.includes('msg.seq === previewSeq'), 'stale preview responses are dropped');
+  assert.ok(html.includes('renderBlocks(previewBody, blocks)'),
+    'preview draws through the message block renderer');
+  // An emptied draft hides the strip immediately, and sending (which
+  // clears the draft) hides it too.
+  assert.ok(html.includes('hidePreview'), 'the strip has a hide path');
+  assert.match(html, /msg\.type === 'sent'\) \{[^}]*hidePreview\(\)/,
+    'a sent draft hides the preview');
+});
+
+test('v0.5.5: the composer preview pauses while an IME composition is in progress', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes("addEventListener('compositionstart'"), 'composition start is tracked');
+  assert.ok(html.includes("addEventListener('compositionend'"), 'composition end is tracked');
+  assert.ok(html.includes('composing = false'), 'composition end clears the flag');
+  assert.ok(html.includes('!composing && !e.isComposing'),
+    'input during composition does not re-render the preview');
+  assert.match(html, /compositionend'[^;]*\{[^}]*requestPreview\(\)/,
+    'the preview refreshes once the composition commits');
+});
+
+test('v0.5.5: copy buttons survive their own copied-flash', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // Root cause of the vanishing button: the flash used to wipe the
+  // button's OWN content (btn.textContent = '') and rebuild it —
+  // and the check glyph it swapped into the code-block button had
+  // no size rule anywhere, so the viewBox-only svg rendered at the
+  // default replaced-element size and the button effectively
+  // disappeared. The flash now swaps only the content of a
+  // persistent inner label span: click → check shows → timeout →
+  // original label back, with the button element (and its click
+  // listener) untouched throughout, still present and clickable.
+  assert.ok(!html.includes("btn.textContent = ''"), 'the flash never wipes the button itself');
+  assert.ok(html.includes("el('span', 'btn-label'"), 'copy buttons are built with an inner label span');
+  assert.ok(html.includes('btn._labelEl'), 'buttons register their label span for the flash');
+  assert.ok(html.includes('const label = btn._labelEl'), 'the flash resolves the label span');
+  assert.ok(html.includes('label.appendChild(checkSvg())'), 'the flash swaps the check into the span');
+  assert.ok(html.includes('label.textContent = btn._restoreLabel'),
+    'the restore writes the original label back into the span');
+  assert.ok(html.includes('label.appendChild(copySvg())'),
+    'icon buttons restore their glyph into the span');
+  // The check glyph is pinned to button scale inside the spans.
+  assert.match(html, /\.copy-btn \.btn-label svg, \.code-act \.btn-label svg \{[^}]*width: 12px; height: 12px/);
+  // The code-block copy button keeps its text label inside the span,
+  // and the header copy-all glyph is wrapped in one too.
+  assert.ok(html.includes("el('span', 'btn-label', '复制')"), 'code copy label lives in the span');
+  assert.ok(html.includes('<span class="btn-label">'), 'copy-all glyph is wrapped in a label span');
+});
+
 test('nextCodeWrap toggles the code-block wrap state', () => {
   assert.equal(nextCodeWrap(false), true);
   assert.equal(nextCodeWrap(true), false);

@@ -7,10 +7,12 @@
 //                   | { type: 'toggleConnection' } | { type: 'openSettings' }
 //                   | { type: 'copy', key, text } | { type: 'copyAll' }
 //                   | { type: 'openExternal', url }
+//                   | { type: 'preview', seq, text }
 //   host → webview: { type: 'state', … } | { type: 'sent' }
 //                   | { type: 'sendError', error }
 //                   | { type: 'copied', key } | { type: 'copyError', error }
 //                   | { type: 'notice', text, tone }
+//                   | { type: 'preview', seq, blocks }
 // Host-originated feedback (task outcomes, pairing/connection errors)
 // is posted as a 'notice' and rendered by the webview as a dismissible
 // inline bar — the panel is the extension's UI surface, so nothing is
@@ -29,6 +31,7 @@ import {
   buildConversationMarkdown,
   buildPanelHtml,
   connStateLabel,
+  parseMarkdownLite,
   pollIntervalMs,
   prepareTaskItems,
   toConversationOrder,
@@ -78,7 +81,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     view.webview.html = buildPanelHtml(randomBytes(16).toString('base64'), view.webview.cspSource);
 
     view.webview.onDidReceiveMessage(
-      (msg: { type?: string; instruction?: string; text?: string; key?: string; url?: string }) => {
+      (msg: { type?: string; instruction?: string; text?: string; key?: string; url?: string; seq?: number }) => {
         if (msg.type === 'refresh') {
           void this.refresh();
         } else if (msg.type === 'send') {
@@ -93,6 +96,8 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           void this.handleCopyAll();
         } else if (msg.type === 'openExternal') {
           this.openExternal(String(msg.url ?? ''));
+        } else if (msg.type === 'preview') {
+          this.handlePreview(msg.seq ?? 0, String(msg.text ?? ''));
         }
       },
     );
@@ -171,6 +176,17 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     }
     if (uri.scheme !== 'http' && uri.scheme !== 'https') return;
     void vscode.env.openExternal(uri);
+  }
+
+  /**
+   * Parse a composer draft for the webview's live Markdown preview.
+   * The parse runs through parseMarkdownLite — the same single
+   * parser that renders messages — and the blocks travel back with
+   * the request's sequence number so the webview can drop stale
+   * responses. Display only: sending still sends the raw draft.
+   */
+  private handlePreview(seq: number, text: string): void {
+    this.post({ type: 'preview', seq, blocks: parseMarkdownLite(text) });
   }
 
   /** Write `text` to the clipboard and ack so the webview can flash
