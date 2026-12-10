@@ -189,7 +189,9 @@ export function createWriteHost(): WriteHost {
   return {
     workspaceRoots: () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
     writesEnabled: () =>
-      vscode.workspace.getConfiguration('museBridge').get<boolean>('allowWrites') ?? false,
+      // Mirrors the declared setting default (true since v0.6.2):
+      // writes are open unless the user explicitly turned them off.
+      vscode.workspace.getConfiguration('museBridge').get<boolean>('allowWrites') ?? true,
     readFileBytes: async (absolutePath) => {
       try {
         return await vscode.workspace.fs.readFile(fileUri(absolutePath));

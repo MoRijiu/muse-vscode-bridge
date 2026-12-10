@@ -235,6 +235,7 @@ test('task progress: chunked appends stream while claimed, guarded otherwise', a
   });
   assert.equal(created.status, 201);
   assert.equal(created.data.progress, '');
+  assert.deepEqual(created.data.progress_chunks, [], 'a fresh task has no deliveries yet');
   const taskId = created.data.id;
 
   // Not claimed yet: progress is a conflict.
@@ -279,19 +280,27 @@ test('task progress: chunked appends stream while claimed, guarded otherwise', a
   });
   assert.equal(first.status, 200);
   assert.equal(first.data.progress, 'Section one.');
+  assert.deepEqual(first.data.progress_chunks, ['Section one.'], 'one delivery, one chunk');
   const second = await api('POST', `/v1/tasks/${taskId}/progress`, {
     token: MUSE,
     body: { text: 'Section two.' },
   });
   assert.equal(second.status, 200);
   assert.equal(second.data.progress, 'Section one.\n\nSection two.');
+  assert.deepEqual(
+    second.data.progress_chunks,
+    ['Section one.', 'Section two.'],
+    'deliveries are stored in order, one entry per progress post',
+  );
 
   // The accumulated text is visible in every task view: single GET for
   // both the owning device and Muse, and both list scopes.
   const byDevice = await api('GET', `/v1/tasks/${taskId}`, { token: deviceKey });
   assert.equal(byDevice.data.progress, 'Section one.\n\nSection two.');
+  assert.deepEqual(byDevice.data.progress_chunks, ['Section one.', 'Section two.']);
   const byMuse = await api('GET', `/v1/tasks/${taskId}`, { token: MUSE });
   assert.equal(byMuse.data.progress, 'Section one.\n\nSection two.');
+  assert.deepEqual(byMuse.data.progress_chunks, ['Section one.', 'Section two.']);
   const adminList = await api('GET', '/v1/tasks', { token: ADMIN });
   assert.equal(
     adminList.data.tasks.find((t) => t.id === taskId).progress,
@@ -301,6 +310,11 @@ test('task progress: chunked appends stream while claimed, guarded otherwise', a
   assert.equal(
     deviceList.data.tasks.find((t) => t.id === taskId).progress,
     'Section one.\n\nSection two.',
+  );
+  assert.deepEqual(
+    adminList.data.tasks.find((t) => t.id === taskId).progress_chunks,
+    ['Section one.', 'Section two.'],
+    'list scopes expose the delivery list too',
   );
 
   // Unknown task: 404.
@@ -318,6 +332,11 @@ test('task progress: chunked appends stream while claimed, guarded otherwise', a
   });
   assert.equal(result.status, 200);
   assert.equal(result.data.progress, 'Section one.\n\nSection two.');
+  assert.deepEqual(
+    result.data.progress_chunks,
+    ['Section one.', 'Section two.'],
+    'the result response still carries the delivery list',
+  );
   const tooLate = await api('POST', `/v1/tasks/${taskId}/progress`, {
     token: MUSE,
     body: { text: 'too late' },
@@ -341,22 +360,29 @@ test('task progress: chunk joins normalise to exactly one paragraph break', asyn
   const first = await post('Alpha\n\n');
   assert.equal(first.status, 200);
   assert.equal(first.data.progress, 'Alpha\n\n');
+  assert.deepEqual(first.data.progress_chunks, ['Alpha\n\n']);
 
   // A chunk that brings its own leading newline does not double the
-  // blank line at the junction.
+  // blank line at the junction — and the chunk list follows the same
+  // normalisation: the previous chunk's trailing newlines are absorbed
+  // into the junction, so chunks.join("\n\n") is always the progress.
   const second = await post('\nBeta');
   assert.equal(second.status, 200);
   assert.equal(second.data.progress, 'Alpha\n\nBeta');
+  assert.deepEqual(second.data.progress_chunks, ['Alpha', 'Beta']);
 
   // A chunk of only newlines is a no-op success.
   const noop = await post('\n\n\n');
   assert.equal(noop.status, 200);
   assert.equal(noop.data.progress, 'Alpha\n\nBeta');
+  assert.deepEqual(noop.data.progress_chunks, ['Alpha', 'Beta']);
 
   // And a plain chunk still gets exactly one paragraph break.
   const third = await post('Gamma');
   assert.equal(third.status, 200);
   assert.equal(third.data.progress, 'Alpha\n\nBeta\n\nGamma');
+  assert.deepEqual(third.data.progress_chunks, ['Alpha', 'Beta', 'Gamma']);
+  assert.equal(third.data.progress_chunks.join('\n\n'), third.data.progress);
 });
 
 test('self-registration: malformed ids and hashes are rejected', async () => {

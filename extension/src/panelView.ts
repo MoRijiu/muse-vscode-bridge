@@ -6,18 +6,20 @@
 // The panel is a conversation view (Codex-extension style): the user's
 // instructions and Muse's answers sit in chat bubbles, with a
 // chat-style read receipt under the user's bubble and a small muted
-// timestamp line above each side's bubble(s). One assistant card
-// wraps ONE WHOLE REPLY — every block of a task's answer renders
-// inside that task's single card, in order — so one message reads
-// as one message however many sections it streams in as. While a
-// task is claimed, its accumulated `progress` text streams in
-// formatted, append-only at block level: blocks terminated by a
-// blank-line boundary are parsed and rendered once (inside the
-// card), and only the trailing still-growing block is shown as
-// plain text (see splitStreamText / prepareStreamRender). When the
-// task lands, the streamed body stays — the tail block is finalised
-// in place inside the same card and only a minimal status line
-// (state, plus a clamped reason on failure) appears under it
+// timestamp line above each side's bubble(s). Assistant cards are
+// per DELIVERY: each streamed progress post is its own card, the
+// blocks inside one delivery stay together in that card, and the
+// final result is one more card of its own (unless it repeats the
+// streamed text verbatim — see finalCardTexts). Tasks from relays
+// without per-delivery data keep the older shape: one card holding
+// the whole reply. While a task is claimed, the current delivery
+// streams in formatted, append-only at block level: blocks
+// terminated by a blank-line boundary are parsed and rendered once
+// (inside the card), and only the trailing still-growing block is
+// shown as plain text (see splitStreamText / prepareStreamRender).
+// When the task lands, the streamed body stays — the tail block is
+// finalised in place inside the same card and only a minimal status
+// line (state, plus a clamped reason on failure) appears under it
 // instead of the body being replaced.
 //
 // The composer carries a live Markdown preview of the draft: the
@@ -64,6 +66,26 @@ export interface TaskItem {
   streamSettledBlocks: MdBlock[];
   /** While claimed: the raw text of the trailing, still-growing block. */
   streamTail: string;
+  /**
+   * True when the relay supplied the per-delivery chunk list
+   * (`progress_chunks`): the answer renders as one card per delivery.
+   * False for older relays — the answer falls back to the single-card
+   * whole-reply shape driven by `answerBlocks` / the stream fields.
+   */
+  hasChunkData: boolean;
+  /**
+   * While claimed, with chunk data: one streaming card per delivery
+   * (see prepareChunkCards). Without chunk data: at most one card —
+   * the legacy whole-text stream.
+   */
+  streamCards: StreamCard[];
+  /**
+   * Once finished: the answer as a list of cards, each pre-parsed
+   * into markdown blocks. With chunk data, one card per delivery plus
+   * the result card (see finalCardTexts); without, a single card
+   * holding `answerBlocks` (or none when there is no answer).
+   */
+  answerCards: MdBlock[][];
   /**
    * Small status line shown under a finished answer: '' for done
    * tasks (the receipt already says it) and while unfinished; for
@@ -630,15 +652,136 @@ export function nextCodeWrap(wrapped: boolean): boolean {
 }
 
 /**
- * Clamp a manually dragged composer height (px): at least ~3 rows
- * (64px), at most 60% of the panel height. The webview mirrors this
+ * Nominal one-line height of the composer textarea (px): the panel
+ * font at its default size with the textarea's 1.4 line-height. This
+ * is the smallest height the textarea can already be — CSS pins the
+ * same floor with `min-height: 1.4em` — and it is the drag clamp's
+ * default minimum. The webview measures its own exact floor at
+ * pointerdown (font settings vary) and passes it as `minPx`; this
+ * constant is the fallback and the value the tests pin.
+ */
+export const COMPOSER_MIN_HEIGHT_PX = 20;
+
+/**
+ * Clamp a manually dragged composer height (px): at least `minPx`
+ * (the smallest height the textarea can already be — never a larger
+ * hidden minimum, or the first drag movement would snap the box
+ * taller), at most 60% of the panel height. The webview mirrors this
  * for its drag handle; kept here so the bounds are unit-tested.
  */
-export function clampComposerHeight(px: number, panelHeight: number): number {
-  const min = 64;
+export function clampComposerHeight(
+  px: number,
+  panelHeight: number,
+  minPx: number = COMPOSER_MIN_HEIGHT_PX,
+): number {
+  const min =
+    Number.isFinite(minPx) && minPx > 0 ? Math.round(minPx) : COMPOSER_MIN_HEIGHT_PX;
   const max = Math.max(min, Math.floor(panelHeight * 0.6));
   if (!Number.isFinite(px)) return min;
   return Math.min(max, Math.max(min, Math.round(px)));
+}
+
+/**
+ * Height for a composer drag that started at `startHeight` (the
+ * textarea's ACTUAL rendered height at pointerdown) and has moved
+ * `deltaPx` since (positive = taller). Pure translation through the
+ * clamp: zero movement returns the start height unchanged and N px
+ * of movement changes the height by exactly N px — no snap offset
+ * at any point of the drag.
+ */
+export function dragComposerHeight(
+  startHeight: number,
+  deltaPx: number,
+  panelHeight: number,
+  minPx: number = COMPOSER_MIN_HEIGHT_PX,
+): number {
+  return clampComposerHeight(startHeight + deltaPx, panelHeight, minPx);
+}
+
+// ---------------------------------------------------------------------------
+// Working indicator — while a task is claimed, the bare "..." is
+// dressed up: a pulsing dot, a rotating generic status phrase and an
+// elapsed-time readout. The phrases are deliberately generic hints
+// (the panel cannot know what Muse is actually doing), rotated on
+// a fixed cadence. The webview mirrors these helpers.
+// ---------------------------------------------------------------------------
+
+/** Generic rotating status phrases for the working indicator, in the
+ *  panel's language (the receipts are Chinese too). Hints only —
+ *  never a claim about what the agent is doing right now. */
+export const WORKING_PHRASES: readonly string[] = [
+  '正在思考…',
+  '正在读取文件…',
+  '正在处理…',
+  '正在整理回复…',
+];
+
+/** How long each working phrase stays on screen before rotating. */
+export const WORKING_PHRASE_MS = 2_400;
+
+/** The working phrase shown `elapsedMs` into a claimed task. */
+export function workingPhraseAt(
+  elapsedMs: number,
+  phrases: readonly string[] = WORKING_PHRASES,
+): string {
+  if (!phrases.length) return '';
+  const step = Math.max(0, Math.floor(elapsedMs / WORKING_PHRASE_MS));
+  return phrases[step % phrases.length];
+}
+
+/** Elapsed readout for the working indicator: "0:07", "1:23",
+ *  "12:05" — minutes unpadded, seconds always two digits. Negative
+ *  or non-finite input clamps to "0:00". */
+export function formatElapsed(elapsedMs: number): string {
+  const totalSeconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+// ---------------------------------------------------------------------------
+// Per-delivery cards — the relay stores each progress post as one
+// chunk (progress_chunks); the panel renders one card per chunk.
+// ---------------------------------------------------------------------------
+
+export interface StreamCard {
+  /** Settled (blank-line terminated) blocks of this delivery. */
+  settledBlocks: MdBlock[];
+  /** Raw text of this delivery's trailing, still-growing block. */
+  tail: string;
+}
+
+/**
+ * Prepare the streaming cards for one claimed task from its ordered
+ * delivery chunks. Every chunk but the last is a finished delivery,
+ * so it is parsed whole; the last chunk is the one still being
+ * written, so it goes through the stream split (settled blocks plus
+ * a plain-text tail). With `streaming` false the last chunk is
+ * parsed whole too.
+ */
+export function prepareChunkCards(chunks: string[], streaming: boolean): StreamCard[] {
+  return chunks.map((chunk, i) => {
+    const isLast = i === chunks.length - 1;
+    if (isLast && streaming) {
+      const { settledBlocks, tail } = prepareStreamRender(chunk);
+      return { settledBlocks, tail };
+    }
+    return { settledBlocks: chunk ? parseMarkdownLite(chunk) : [], tail: '' };
+  });
+}
+
+/**
+ * The card texts of a FINISHED task when per-delivery data exists:
+ * one card per delivery, plus the final result as one more card of
+ * its own — unless the result text is identical to the accumulated
+ * deliveries (the agent repeated the whole answer as its summary),
+ * in which case a second copy would be pure duplication and no card
+ * is added. Deliveries with no visible content are skipped.
+ */
+export function finalCardTexts(summary: string, progress: string, chunks: string[]): string[] {
+  const texts = chunks.filter((c) => c.trim());
+  if (summary && summary !== progress) texts.push(summary);
+  return texts;
 }
 
 // ---------------------------------------------------------------------------
@@ -788,6 +931,32 @@ export function prepareTaskItems(
       status === 'claimed' && progress
         ? prepareStreamRender(progress)
         : { settledBlocks: [] as MdBlock[], tail: '' };
+    // Per-delivery cards: the relay's ordered chunk list, when the
+    // payload carries one at all (older relays omit the field). An
+    // empty list is still chunk data — the task simply has no
+    // deliveries yet.
+    const rawChunks = Array.isArray(t.progress_chunks)
+      ? (t.progress_chunks as unknown[]).filter(
+          (c): c is string => typeof c === 'string',
+        )
+      : undefined;
+    const hasChunkData = rawChunks !== undefined;
+    const streamCards: StreamCard[] =
+      status === 'claimed'
+        ? hasChunkData
+          ? prepareChunkCards(rawChunks, true)
+          : progress
+            ? [{ settledBlocks: stream.settledBlocks, tail: stream.tail }]
+            : []
+        : [];
+    const answerCards: MdBlock[][] =
+      status === 'done' || status === 'failed'
+        ? hasChunkData
+          ? finalCardTexts(summary, progress, rawChunks).map((text) => parseMarkdownLite(text))
+          : answer.text
+            ? [parseMarkdownLite(answer.text)]
+            : []
+        : [];
     const createdAt = asString(t.created_at);
     const claimedAt = asString(t.claimed_at);
     const updatedAt = asString(t.updated_at);
@@ -805,6 +974,9 @@ export function prepareTaskItems(
       answerBlocks: answer.text ? parseMarkdownLite(answer.text) : [],
       streamSettledBlocks: stream.settledBlocks,
       streamTail: stream.tail,
+      hasChunkData,
+      streamCards,
+      answerCards,
       answerFooter: completionFooter(status, summary, progress),
       createdAt,
       claimedAt,
@@ -948,13 +1120,20 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .time-line { text-align: center; color: var(--vscode-descriptionForeground); font-size: 0.8em; margin: 2px 0 5px; }
   .bubble { border-radius: 12px; padding: 7px 11px; max-width: 88%; white-space: pre-wrap; overflow-wrap: break-word; }
   .user-bubble { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-bottom-right-radius: 4px; white-space: normal; max-width: 92%; }
-  /* One card per task wraps the WHOLE reply: the input-background
-     surface (a surface that differs from the side bar on light and
-     dark themes) plus a defining border even where the colours
-     happen to be close. Full conversation width, 4px right margin
-     to clear the scrollbar. Blocks inside flow with the normal
-     .answer spacing — no per-block card of their own. */
-  .assistant-card { background: var(--vscode-input-background); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); border-radius: 10px; border-bottom-left-radius: 4px; padding: 8px 10px; align-self: stretch; margin-right: 4px; }
+  /* One card per DELIVERY: the input-background surface (a surface
+     that differs from the side bar on light and dark themes) plus a
+     defining border even where the colours happen to be close.
+     Full conversation width, 4px right margin to clear the
+     scrollbar. Blocks inside one delivery flow together in its card
+     with the normal .answer spacing. */
+  .assistant-card { background: var(--vscode-input-background); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); border-radius: 10px; border-bottom-left-radius: 4px; padding: 8px 10px; margin-right: 4px; }
+  /* One card per delivery: the cards of one reply stack inside the
+     turn with a small gap, each full conversation width. */
+  .assistant-cards { display: flex; flex-direction: column; gap: 8px; align-self: stretch; }
+  /* The card Muse is currently writing into breathes gently — a
+     soft focus-coloured glow pulsing around its border. */
+  .assistant-card.working { animation: cardGlow 2.2s ease-in-out infinite; }
+  @keyframes cardGlow { 0%, 100% { box-shadow: 0 0 0 0 rgba(128,128,128,0); } 50% { box-shadow: 0 0 0 1.5px var(--vscode-focusBorder); } }
   /* The streaming tail follows the settled blocks inside the card;
      give it the paragraph gap once any block is on screen. */
   .assistant-card .answer:not(:empty) ~ .stream-text { margin-top: var(--space-para); }
@@ -967,8 +1146,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .receipt.failed { color: var(--vscode-errorForeground); }
   .stream-text { white-space: pre-wrap; overflow-wrap: break-word; line-height: var(--answer-line-height); }
   .answer-footer { margin-top: 6px; font-size: 0.85em; color: var(--vscode-descriptionForeground); white-space: pre-wrap; overflow-wrap: break-word; }
-  .activity { display: none; align-items: center; gap: 6px; margin-left: 5px; vertical-align: baseline; }
-  .activity.on { display: inline-flex; }
+  .activity { display: none; align-items: center; gap: 7px; margin-top: 7px; }
+  .activity.on { display: flex; }
+  .activity-phrase { color: var(--vscode-descriptionForeground); }
+  .activity-elapsed { color: var(--vscode-descriptionForeground); font-size: 0.85em; font-variant-numeric: tabular-nums; margin-left: auto; }
   .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-focusBorder); animation: pulse 1.2s ease-in-out infinite; flex: none; }
   @keyframes pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
   .dots span { animation: blink 1.2s infinite; }
@@ -1011,7 +1192,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   footer { flex: none; padding: 0 10px 10px; }
   .composer { border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.4)); border-radius: 10px; background: var(--vscode-input-background); padding: 7px 8px 6px; }
   .composer:focus-within { border-color: var(--vscode-focusBorder); }
-  .composer textarea { width: 100%; box-sizing: border-box; border: none; background: transparent; color: var(--vscode-input-foreground); resize: none; font-family: inherit; font-size: inherit; line-height: 1.4; padding: 0; }
+  /* min-height is exactly one line box (line-height 1.4): the
+     smallest height this textarea can already be. The drag clamp
+     uses the same floor (measured live), so a drag can never snap
+     the box up to a larger hidden minimum. */
+  .composer textarea { width: 100%; box-sizing: border-box; border: none; background: transparent; color: var(--vscode-input-foreground); resize: none; font-family: inherit; font-size: inherit; line-height: 1.4; padding: 0; min-height: 1.4em; }
   /* Live Markdown preview of the draft: sits above the textarea
      inside the composer, capped at ~38% of the panel height with
      its own scroll; hidden while the draft is empty. */
@@ -1255,17 +1440,20 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   // its DOM nodes between polls (turns are keyed by task id) and only
   // the delta is applied — a status change touches only the receipt,
   // the activity indicator and the footer, never the answer nodes.
-  // One assistant card wraps the task's WHOLE reply: every block of
-  // the answer renders inside the single card, in order, so one
-  // message reads as one message. While a task is claimed, the
-  // answer streams formatted at block level: settled blocks
-  // (blank-line terminated, pre-parsed by the host) are appended
-  // once — inside the card — and never touched again; only the
-  // trailing still-growing block is plain text, also inside the
-  // card, updated in place. When the task lands, the tail retires
-  // and the remaining parsed blocks are appended into the same
-  // card — the streamed body is never replaced — and only a
-  // minimal status line appears in the footer.
+  // Assistant cards are per DELIVERY: each streamed progress post
+  // is its own card, the blocks inside one delivery stay together
+  // in that card, and the final result is one more card of its own.
+  // While a task is claimed, the current delivery streams formatted
+  // at block level: settled blocks (blank-line terminated,
+  // pre-parsed by the host) are appended once — inside their card —
+  // and never touched again; only the trailing still-growing block
+  // is plain text, also inside the card, updated in place. When the
+  // task lands, the tail retires and the remaining parsed blocks are
+  // appended into the same cards — the streamed body is never
+  // replaced — and only a minimal status line appears in the footer.
+  // Tasks from relays without per-delivery data keep the older
+  // single-card shape (the host folds their whole stream into one
+  // card upstream).
   // ------------------------------------------------------------------
   const turns = new Map();
   let noticeEl = null;
@@ -1290,6 +1478,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 
   function clearTurns() {
     for (const [id, rec] of turns) {
+      stopWorking(rec);
       rec.root.remove();
       copyBtns.delete(id + ':user');
       copyBtns.delete(id + ':assistant');
@@ -1377,12 +1566,114 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     return { reset: false, appendFrom: renderedCount };
   }
 
-  // One settled answer block, appended inside the turn's single
-  // assistant card (into its persistent .answer box). Blocks land in
-  // order and are never touched again — the card grows in place as
-  // the reply streams in.
-  function appendAnswerBlock(rec, block) {
-    renderBlocks(rec.answerBox, [block]);
+  // --- Working indicator -------------------------------------------
+  // Mirrors of the host's WORKING_PHRASES / workingPhraseAt /
+  // formatElapsed in panelView.ts. One shared 500ms ticker refreshes
+  // every claimed turn's phrase + elapsed readout; it runs only
+  // while at least one turn is working and stops the moment none is.
+  const WORKING_PHRASES = ['正在思考…', '正在读取文件…', '正在处理…', '正在整理回复…'];
+  const WORKING_PHRASE_MS = 2400;
+  function workingPhraseAt(elapsedMs) {
+    const step = Math.max(0, Math.floor(elapsedMs / WORKING_PHRASE_MS));
+    return WORKING_PHRASES[step % WORKING_PHRASES.length];
+  }
+  function formatElapsed(elapsedMs) {
+    const totalSeconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return minutes + ':' + String(seconds).padStart(2, '0');
+  }
+  const workingRecs = new Set();
+  let workingTimer = null;
+  function updateWorking(rec) {
+    if (!rec.workingSince) return;
+    const elapsed = Date.now() - rec.workingSince;
+    rec.phraseEl.textContent = workingPhraseAt(elapsed);
+    rec.elapsedEl.textContent = formatElapsed(elapsed);
+  }
+  function tickWorking() {
+    for (const rec of workingRecs) updateWorking(rec);
+  }
+  function startWorking(rec, t) {
+    if (!rec.workingSince) {
+      const claimed = Date.parse(t.claimedAt || '');
+      rec.workingSince = Number.isFinite(claimed) ? claimed : Date.now();
+    }
+    workingRecs.add(rec);
+    if (!workingTimer) {
+      workingTimer = setInterval(tickWorking, 500);
+    }
+    updateWorking(rec);
+  }
+  function stopWorking(rec) {
+    workingRecs.delete(rec);
+    rec.workingSince = 0;
+    if (!workingRecs.size && workingTimer) {
+      clearInterval(workingTimer);
+      workingTimer = null;
+    }
+  }
+
+  // --- Per-delivery cards ------------------------------------------
+  // A turn owns a stack of cards, one per delivery. Each card record
+  // keeps its own settled-block count, so blocks land in order inside
+  // their card and are never touched again — a card grows in place
+  // as its delivery streams in, and a new delivery opens a new card
+  // below it.
+
+  function createCard(rec) {
+    const card = el('div', 'assistant-card');
+    const answerBox = el('div', 'answer');
+    card.appendChild(answerBox);
+    const tailEl = el('div', 'stream-text');
+    tailEl.style.display = 'none';
+    card.appendChild(tailEl);
+    card.style.display = 'none';
+    rec.cardsBox.appendChild(card);
+    const crec = { card, answerBox, tailEl, settledCount: 0, tailText: '' };
+    rec.cards.push(crec);
+    return crec;
+  }
+
+  function ensureCards(rec, count) {
+    while (rec.cards.length < count) createCard(rec);
+  }
+
+  function clearCardBlocks(crec) {
+    crec.answerBox.textContent = '';
+    crec.settledCount = 0;
+  }
+
+  // Append the not-yet-rendered blocks of one card, honouring the
+  // append-only discipline: settled blocks already on screen are
+  // never re-rendered; a shorter new parse falls back to a rebuild
+  // of this card only.
+  function syncCardBlocks(crec, blocks) {
+    const plan = planBlockAppend(crec.settledCount, blocks.length);
+    if (plan.reset) clearCardBlocks(crec);
+    const from = plan.reset ? 0 : plan.appendFrom;
+    for (let i = from; i < blocks.length; i++) {
+      renderBlocks(crec.answerBox, [blocks[i]]);
+    }
+    crec.settledCount = blocks.length;
+  }
+
+  function setCardTail(crec, tail) {
+    if (tail !== crec.tailText) {
+      crec.tailEl.textContent = tail;
+      crec.tailText = tail;
+    }
+    crec.tailEl.style.display = tail ? '' : 'none';
+  }
+
+  // Remove every card and the working state (queued turns and mode
+  // resets): the turn goes back to showing nothing but the receipt.
+  function resetStream(rec) {
+    stopWorking(rec);
+    for (const crec of rec.cards) crec.card.remove();
+    rec.cards = [];
+    rec.workingCard = null;
+    rec.activity.className = 'activity';
   }
 
   // The user's own bubble renders the Markdown they typed through
@@ -1399,24 +1690,6 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     } else {
       bubble.textContent = item.instructionText || item.instruction || '';
     }
-  }
-
-  // Fallback content for a plain-text answer with no parsed blocks:
-  // a single paragraph inside the same card.
-  function appendAnswerText(rec, text) {
-    rec.answerBox.appendChild(el('p', '', text));
-  }
-
-  function clearSettledBlocks(rec) {
-    rec.answerBox.textContent = '';
-    rec.settledCount = 0;
-  }
-
-  function resetStream(rec) {
-    clearSettledBlocks(rec);
-    rec.tailEl.textContent = '';
-    rec.tailText = '';
-    rec.card.style.display = 'none';
   }
 
   function createTurn(t) {
@@ -1441,30 +1714,28 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     assistantTimeLine.style.display = 'none';
     root.appendChild(assistantTimeLine);
     const assistantTurn = el('div', 'turn assistant');
-    // ONE card per task holds the whole reply. Settled blocks append
-    // into the card's persistent .answer box, in order; the
-    // still-growing plain-text tail and the activity indicator live
-    // inside the card below them. At completion the tail retires and
-    // the remaining blocks take its place — the card itself never
-    // moves and nothing hops between cards.
-    const card = el('div', 'assistant-card');
-    const answerBox = el('div', 'answer');
-    card.appendChild(answerBox);
-    const tailEl = el('div', 'stream-text');
-    tailEl.style.display = 'none';
-    const activity = el('span', 'activity');
+    // The reply renders as a stack of cards, ONE PER DELIVERY,
+    // inside cardsBox. Cards are created on demand by createCard as
+    // deliveries arrive; each holds its own settled blocks and its
+    // own still-growing plain-text tail. The working indicator is a
+    // single element per turn that lives inside whichever card is
+    // currently being written (the last one) and moves down as new
+    // deliveries open new cards.
+    const cardsBox = el('div', 'assistant-cards');
+    assistantTurn.appendChild(cardsBox);
+    const activity = el('div', 'activity');
     activity.appendChild(el('span', 'pulse-dot'));
+    const phraseEl = el('span', 'activity-phrase', '正在思考…');
+    activity.appendChild(phraseEl);
     const dots = el('span', 'dots');
     dots.appendChild(el('span', '', '.'));
     dots.appendChild(el('span', '', '.'));
     dots.appendChild(el('span', '', '.'));
     activity.appendChild(dots);
-    card.appendChild(tailEl);
-    card.appendChild(activity);
-    card.style.display = 'none';
+    const elapsedEl = el('span', 'activity-elapsed', '0:00');
+    activity.appendChild(elapsedEl);
     const footerEl = el('div', 'answer-footer');
     footerEl.style.display = 'none';
-    assistantTurn.appendChild(card);
     assistantTurn.appendChild(footerEl);
     root.appendChild(assistantTurn);
 
@@ -1485,10 +1756,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 
     const rec = {
       root, userBubble, receipt, checks, receiptLabel,
-      assistantTurn, card, answerBox, tailEl, footerEl, activity,
+      assistantTurn, cardsBox, footerEl, activity, phraseEl, elapsedEl,
       userTimeLine, assistantTimeLine,
+      cards: [], workingCard: null, workingSince: 0,
       instruction: t.instruction, status: '', mode: 'none',
-      settledCount: 0, tailText: '', userTimeText: '', assistantTimeText: '',
+      userTimeText: '', assistantTimeText: '',
       copyUserText: '', copyAssistantText: '',
     };
     // Copy buttons live in the turn containers, outside the
@@ -1536,60 +1808,86 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }
     if (t.status === 'claimed') {
       rec.assistantTurn.style.display = '';
-      rec.activity.className = 'activity on';
       if (rec.mode !== 'streaming') {
         rec.mode = 'streaming';
         resetStream(rec);
       }
-      // Formatted streaming: each newly settled block is appended
-      // once, inside the one card; blocks already on screen are
-      // never touched again.
-      const blocks = t.streamSettledBlocks || [];
-      const plan = planBlockAppend(rec.settledCount, blocks.length);
-      if (plan.reset) clearSettledBlocks(rec);
-      for (let i = plan.appendFrom; i < blocks.length; i++) {
-        appendAnswerBlock(rec, blocks[i]);
+      // Formatted streaming, one card per delivery: each card's newly
+      // settled blocks are appended once, inside that card; blocks
+      // already on screen are never touched again. Only the current
+      // (last) delivery has a plain-text tail — the block still being
+      // written.
+      const streamCards = t.streamCards || [];
+      ensureCards(rec, streamCards.length);
+      streamCards.forEach((sc, i) => {
+        const crec = rec.cards[i];
+        syncCardBlocks(crec, sc.settledBlocks || []);
+        setCardTail(crec, sc.tail || '');
+        crec.card.style.display = '';
+      });
+      // Before the first delivery lands there is no card yet: one
+      // placeholder card hosts the working indicator (the first real
+      // delivery then streams into it).
+      if (!rec.cards.length) createCard(rec);
+      const lastCard = rec.cards[rec.cards.length - 1];
+      if (rec.workingCard && rec.workingCard !== lastCard) {
+        rec.workingCard.card.classList.remove('working');
       }
-      rec.settledCount = blocks.length;
-      // The still-growing tail block is the only plain-text part; it
-      // lives inside the card too, below the settled blocks (the
-      // card is visible for the activity indicator even before any
-      // text lands).
-      const tail = t.streamTail || '';
-      if (tail !== rec.tailText) {
-        rec.tailEl.textContent = tail;
-        rec.tailText = tail;
-      }
-      rec.tailEl.style.display = tail ? '' : 'none';
-      rec.card.style.display = '';
+      rec.workingCard = lastCard;
+      lastCard.card.classList.add('working');
+      lastCard.card.appendChild(rec.activity);
+      lastCard.card.style.display = '';
+      rec.activity.className = 'activity on';
+      startWorking(rec, t);
     } else if (t.status === 'done' || t.status === 'failed') {
+      stopWorking(rec);
       rec.activity.className = 'activity';
+      if (rec.workingCard) {
+        rec.workingCard.card.classList.remove('working');
+        rec.workingCard = null;
+      }
       if (rec.mode !== 'final') {
         rec.mode = 'final';
-        // Finalise in place: the streamed settled blocks are a prefix
-        // of the final parse, so only the remainder is appended —
-        // into the same card — and the tail retires. The body the
-        // user watched is kept, never replaced.
-        const blocks = t.answerBlocks || [];
-        const plan = planBlockAppend(rec.settledCount, blocks.length);
-        if (plan.reset) clearSettledBlocks(rec);
-        const from = plan.reset ? 0 : plan.appendFrom;
-        for (let i = from; i < blocks.length; i++) {
-          appendAnswerBlock(rec, blocks[i]);
+        // Finalise in place, card by card: the streamed settled
+        // blocks are a prefix of each card's final parse, so only
+        // the remainder is appended — into the same card — and the
+        // tail retires. The body the user watched is kept, never
+        // replaced. The result may add one card of its own at the
+        // end (it is just a card that was never streamed into).
+        const cards = t.answerCards || [];
+        if (rec.cards.length > cards.length) {
+          // Deliveries only ever grow and the result only ever adds
+          // a card, so a shorter final stack means state diverged
+          // (or only the empty placeholder card was ever created);
+          // rebuild the stack rather than leave stale cards behind.
+          resetStream(rec);
         }
-        if (!blocks.length && t.answer) appendAnswerText(rec, t.answer);
-        rec.settledCount = blocks.length;
-        rec.tailEl.textContent = '';
-        rec.tailText = '';
-        rec.tailEl.style.display = 'none';
-        rec.card.style.display = (blocks.length || t.answer) ? '' : 'none';
+        ensureCards(rec, cards.length);
+        let anyContent = false;
+        cards.forEach((blocks, i) => {
+          const crec = rec.cards[i];
+          syncCardBlocks(crec, blocks || []);
+          setCardTail(crec, '');
+          crec.card.style.display = blocks && blocks.length ? '' : 'none';
+          if (blocks && blocks.length) anyContent = true;
+        });
+        if (!anyContent && t.answer) {
+          // Plain-text fallback: an answer with no parsed blocks
+          // still shows, as one paragraph in a single card.
+          ensureCards(rec, 1);
+          const crec = rec.cards[0];
+          if (!crec.settledCount) crec.answerBox.appendChild(el('p', '', t.answer));
+          crec.card.style.display = '';
+          anyContent = true;
+        }
         const footer = t.answerFooter || '';
         rec.footerEl.textContent = footer;
         rec.footerEl.style.display = footer ? '' : 'none';
-        rec.assistantTurn.style.display = (blocks.length || t.answer || footer) ? '' : 'none';
+        rec.assistantTurn.style.display = (anyContent || footer) ? '' : 'none';
       }
     } else {
       // queued (or unknown): nothing to show but the receipt yet.
+      stopWorking(rec);
       rec.activity.className = 'activity';
       rec.assistantTurn.style.display = 'none';
       if (rec.mode !== 'none') {
@@ -1649,6 +1947,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       }
       for (const [id, rec] of turns) {
         if (!seen.has(id)) {
+          stopWorking(rec);
           rec.root.remove();
           turns.delete(id);
           copyBtns.delete(id + ':user');
@@ -1663,12 +1962,32 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     hasRendered = true;
   }
 
-  // Mirror of clampComposerHeight in the host's panelView.ts.
-  function clampComposerHeight(px, panelHeight) {
-    const min = 64;
+  // Mirrors of clampComposerHeight / dragComposerHeight in the
+  // host's panelView.ts. The minimum is NOT a fixed constant here:
+  // it is the smallest height this textarea can already be, measured
+  // live at pointerdown, so the first pixel of a drag moves the box
+  // by exactly one pixel — the old fixed 64px floor snapped the box
+  // taller the moment a drag started from its one-line auto height.
+  const COMPOSER_MIN_HEIGHT_FALLBACK = 20;
+  function clampComposerHeight(px, panelHeight, minPx) {
+    const min = (Number.isFinite(minPx) && minPx > 0) ? Math.round(minPx) : COMPOSER_MIN_HEIGHT_FALLBACK;
     const max = Math.max(min, Math.floor(panelHeight * 0.6));
     if (!Number.isFinite(px)) return min;
     return Math.min(max, Math.max(min, Math.round(px)));
+  }
+  function dragComposerHeight(startHeight, deltaPx, panelHeight, minPx) {
+    return clampComposerHeight(startHeight + deltaPx, panelHeight, minPx);
+  }
+  // The textarea's true floor: CSS pins min-height to exactly one
+  // line box, so requesting 0px renders it at that minimum and the
+  // rendered height can be read back. The inline height is restored
+  // immediately — the probe is a synchronous style flush, invisible.
+  function measureComposerMinHeight() {
+    const prev = textarea.style.height;
+    textarea.style.height = '0px';
+    const min = textarea.offsetHeight;
+    textarea.style.height = prev;
+    return min > 0 ? min : COMPOSER_MIN_HEIGHT_FALLBACK;
   }
 
   // Once the user drags the composer taller/shorter, this pins a
@@ -1686,19 +2005,25 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   // Drag-to-resize via the slim handle on the composer's top edge:
   // dragging up grows the textarea (it is docked at the bottom; the
   // flex layout shrinks the conversation area to make room). The
-  // height is kept in memory only — this webview uses no
-  // setState/getState — so it lasts for the panel's lifetime.
+  // drag starts from the textarea's ACTUAL rendered height and the
+  // measured one-line floor, so movement is continuous from the
+  // first pixel. The height is kept in memory only — this webview
+  // uses no setState/getState — so it lasts for the panel's lifetime.
   let dragStart = null;
   dragHandle.addEventListener('pointerdown', (e) => {
-    dragStart = { y: e.clientY, height: textarea.offsetHeight };
+    dragStart = {
+      y: e.clientY,
+      height: textarea.getBoundingClientRect().height,
+      min: measureComposerMinHeight(),
+    };
     dragHandle.classList.add('dragging');
     if (dragHandle.setPointerCapture) dragHandle.setPointerCapture(e.pointerId);
     e.preventDefault();
   });
   dragHandle.addEventListener('pointermove', (e) => {
     if (!dragStart) return;
-    composerManualHeight = clampComposerHeight(
-      dragStart.height + (dragStart.y - e.clientY), window.innerHeight);
+    composerManualHeight = dragComposerHeight(
+      dragStart.height, dragStart.y - e.clientY, window.innerHeight, dragStart.min);
     textarea.style.height = composerManualHeight + 'px';
   });
   const endDrag = () => { dragStart = null; dragHandle.classList.remove('dragging'); };

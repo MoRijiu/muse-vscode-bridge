@@ -115,14 +115,20 @@ connection; approval only moves `pending → active`.
 Task object:
 ```json
 { "id", "device_id", "instruction", "context", "status",
-  "created_at", "claimed_at", "progress", "result", "updated_at" }
+  "created_at", "claimed_at", "progress", "progress_chunks",
+  "result", "updated_at" }
 ```
 `status` ∈ `queued | claimed | done | failed`. `progress` is the
 accumulated progress text the agent streamed while the task was
 claimed (`""` when none); it appears in every task response — single
 `GET`, both list scopes, and the claim/progress/result responses.
-`result` is `{ "status", "summary", "at" }` once finished, else
-`null`.
+`progress_chunks` is the same progress as the ordered list of
+deliveries — one entry per `progress` post, with the paragraph-join
+normalisation applied, so `progress_chunks.join("\n\n")` always
+equals `progress`. Consumers render one card per entry. Tasks
+streamed before chunk tracking existed report a single entry holding
+the whole text (or `[]` when nothing was streamed). `result` is
+`{ "status", "summary", "at" }` once finished, else `null`.
 
 ### Chunked progress (agent → user, while a task runs)
 
@@ -130,9 +136,10 @@ Progress streaming is paragraph-level, not token-level: the agent
 composes its answer in sections and pushes each finished section with
 `POST /v1/tasks/:id/progress` as soon as it is ready, instead of
 holding everything back for the final `result`. The extension panel
-polls the task and renders the accumulated `progress`, so the user
-watches the answer unfold section by section. Rules of thumb for the
-agent:
+polls the task and renders the accumulated `progress` — one card per
+delivery (`progress_chunks`), the blocks inside a delivery together
+in its card — so the user watches the answer unfold section by
+section. Rules of thumb for the agent:
 
 - Claim first — progress is only accepted while `claimed`.
 - Post per finished section (a paragraph or a list), not per line;
@@ -163,16 +170,18 @@ agent:
   the same `call_id` returns the cached outcome instead of executing
   twice (idempotency ledger, in-memory, 10-minute TTL).
 
-Tool names and argument shapes are defined in DESIGN.md §4. MVP tools:
-`list_files`, `read_file`, `get_open_editors`, `get_diagnostics`,
-`search_text`. Phase 2 write tools (extension ≥ 0.6.0, gated by the
-local `museBridge.allowWrites` setting and a per-change local diff
-confirmation): `write_file` `{path, content}`, `edit_file`
-`{path, old_string, new_string}`, `delete_file` `{path}`. Write-tool
-errors are prefixed with a machine-readable code: `writes_disabled`,
-`user_rejected`, `confirmation_timeout`, `path_refused`,
-`content_refused`, `edit_mismatch`. The relay validates no tool names
-and routes all of them generically.
+Tool names and argument shapes are defined in DESIGN.md §4. Read
+tools: `list_files`, `read_file`, `get_open_editors`,
+`get_diagnostics`, `search_text`. Write tools (extension ≥ 0.6.0;
+open by default since 0.6.2, with the local
+`museBridge.allowWrites` setting as opt-out and a per-change local
+diff confirmation as the safety mechanism): `write_file`
+`{path, content}`, `edit_file` `{path, old_string, new_string}`,
+`delete_file` `{path}`. Write-tool errors are prefixed with a
+machine-readable code: `writes_disabled`, `user_rejected`,
+`confirmation_timeout`, `path_refused`, `content_refused`,
+`edit_mismatch`. The relay validates no tool names and routes all of
+them generically.
 
 ## WebSocket (extension ⇄ relay)
 

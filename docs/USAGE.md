@@ -85,29 +85,33 @@ Click the Muse Bridge icon to open the panel:
   on the left. Receipts under your bubble track the task:
   **Sent** (single check) → **Read · Working** (double check) →
   **Done** / **Failed**.
-- Long answers **stream in sections**: while Muse works, the answer
-  grows paragraph by paragraph with a small activity indicator (this is
-  chunked streaming, not per-character). When the task finishes, the final
-  formatted answer replaces the draft.
+- Long answers **stream in sections**: while Muse works, each
+  delivered section appears as its own card (the paragraphs inside one
+  section stay together in that card), with a working indicator —
+  pulsing dot, rotating status phrase, elapsed time — inside the card
+  being written (this is chunked streaming, not per-character). When
+  the task finishes, the streamed cards stay as they are and the
+  result lands as one final card of its own.
 - The panel refreshes itself; the refresh icon in the header forces an
   immediate update.
 
 ## 5. What Muse can do today
 
-Read-only, always on: `list_files`, `read_file`, `get_open_editors`,
+Read tools, always on: `list_files`, `read_file`, `get_open_editors`,
 `get_diagnostics`, `search_text` — all confined to your open workspace
 folder.
 
-Writes (extension ≥ 0.6.0) are **off by default**. Turn them on with the
-`museBridge.allowWrites` setting, and Muse can propose `write_file`,
-`edit_file` and `delete_file`. Propose is the operative word: every
-change first opens a diff in your VS Code, and nothing is written
-unless you click **批准写入** in the confirmation dialog (deletes show
-the path and size instead of a diff). Rejecting — or ignoring the
-dialog for five minutes — writes nothing. Writes stay inside the
-workspace, are text-only, capped at 512 KB, and never touch `.git`.
-Running commands is still not possible; that phase arrives later behind
-a command allowlist.
+Writes (extension ≥ 0.6.0) are **on by default**; the
+`museBridge.allowWrites` setting is the opt-out (set it to `false`
+and write calls fail with `writes_disabled`). With writes open, Muse
+can propose `write_file`, `edit_file` and `delete_file`. Propose is
+the operative word: every change first opens a diff in your VS Code,
+and nothing is written unless you click **批准写入** in the
+confirmation dialog (deletes show the path and size instead of a
+diff). Rejecting — or ignoring the dialog for five minutes — writes
+nothing. Writes stay inside the workspace, are text-only, capped at
+512 KB, and never touch `.git`. Running commands is still not
+possible; that phase arrives later behind a command allowlist.
 
 ## 6. Admin console
 
@@ -210,15 +214,25 @@ SecretStorage 里的身份、从头配对（relay 侧的设备记录由所有者
   to Muse** 发送时，选区也会作为上下文；
 - 你的消息是右侧气泡，Muse 的回答在左侧流动出现；气泡下方是回执：
   **已发送**（单勾）→ **已读 · 处理中**（双勾）→ **已完成 / 失败**；
-- 长回答是**分段流式**：干活过程中正文一段段长出来，末尾有活动指示
-  （是分段流、不是逐字流）；任务完成时换成最终排版；
+- 长回答是**分段流式**：干活过程中每投递一段就是一张卡片（同一段
+  里的段落同在一张卡里），正在写的那张卡里有工作指示（呼吸圆点、
+  轮换的状态文案、已用时间；是分段流、不是逐字流）；任务完成时
+  流式卡片原样保留，最终结果单独再成一张卡；
 - 面板自动刷新，顶栏刷新按钮可立即拉一次。
 
-## 5. 目前能干什么（只读）
+## 5. 目前能干什么
 
-`list_files`、`read_file`、`get_open_editors`、`get_diagnostics`、
-`search_text`——全部限定在你打开的工作区内。插件不能写文件、不能跑
-命令；这些能力后续会带本地 diff 预览/确认与命令白名单再上线。
+读工具（一直开启）：`list_files`、`read_file`、`get_open_editors`、
+`get_diagnostics`、`search_text`——全部限定在你打开的工作区内。
+
+写文件（插件 ≥ 0.6.0）**默认开启**；`museBridge.allowWrites` 是
+关掉它的开关（设为 `false` 后写调用以 `writes_disabled` 失败）。
+开启时 Muse 可以提出 `write_file`、`edit_file`、`delete_file`，
+但“提出”是关键词：每处改动都先在你的 VS Code 里打开 diff，只有
+你点 **批准写入** 才落盘（删除改为弹窗列出路径和大小）。拒绝、
+或放着弹窗五分钟不管，就什么都不写。写入只许在工作区内、只许
+文本文件、上限 512 KB、永不碰 `.git`。跑命令还不行，那个阶段
+之后会带着命令白名单再上线。
 
 ## 6. 管理网页
 

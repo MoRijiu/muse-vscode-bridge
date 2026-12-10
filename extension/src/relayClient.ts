@@ -20,6 +20,10 @@ export interface BridgeTask {
   claimed_at?: string | null;
   /** Progress text accumulated by Muse while the task is claimed. */
   progress?: string;
+  /** The same progress as the ordered list of deliveries (one entry
+   *  per progress post). Present on relays with chunk tracking;
+   *  absent on older ones. */
+  progress_chunks?: string[];
   result?: BridgeTaskResult | null;
   updated_at?: string;
 }

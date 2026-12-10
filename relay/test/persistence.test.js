@@ -181,8 +181,58 @@ test('progress persists across restart and the total cap is enforced', async () 
     const fetched = await api(base, 'GET', `/v1/tasks/${taskId}`, { token: MUSE });
     assert.equal(fetched.status, 200);
     assert.equal(fetched.data.progress.length, 200_000);
+    assert.equal(fetched.data.progress_chunks.length, 25, 'the delivery list persists too');
+    assert.equal(
+      fetched.data.progress_chunks.join('\n\n'),
+      fetched.data.progress,
+      'chunks join back into exactly the stored progress text',
+    );
     await relay.close();
   }
+});
+
+test('databases from before chunk tracking fall back to one chunk per task', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-chunks-migrate-'));
+  const dbFile = join(dir, 'relay.db');
+  const old = new DatabaseSync(dbFile);
+  old.exec(`
+    CREATE TABLE tasks (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      instruction TEXT NOT NULL,
+      context TEXT,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      claimed_at TEXT,
+      progress TEXT NOT NULL DEFAULT '',
+      result TEXT,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO tasks (id, device_id, instruction, context, status, created_at, claimed_at, progress, result, updated_at)
+    VALUES ('task_old', 'dev_old', 'streamed before chunks existed', NULL, 'claimed',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z', 'old body', NULL, '2026-01-01T00:01:00.000Z');
+  `);
+  old.close();
+
+  const { relay, base } = await startRelay({ dbFile });
+  const fetched = await api(base, 'GET', '/v1/tasks/task_old', { token: MUSE });
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.data.progress, 'old body');
+  assert.deepEqual(
+    fetched.data.progress_chunks,
+    ['old body'],
+    'no stored list: one fallback chunk holding the whole text',
+  );
+
+  // The next append builds on the fallback chunk instead of losing it.
+  const posted = await api(base, 'POST', '/v1/tasks/task_old/progress', {
+    token: MUSE,
+    body: { text: 'new section' },
+  });
+  assert.equal(posted.status, 200);
+  assert.equal(posted.data.progress, 'old body\n\nnew section');
+  assert.deepEqual(posted.data.progress_chunks, ['old body', 'new section']);
+  await relay.close();
 });
 
 test('databases from before progress streaming gain the column on open', async () => {

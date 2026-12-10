@@ -33,6 +33,23 @@ function deviceFromRow(row) {
 }
 
 function taskFromRow(row) {
+  const progress = row.progress ?? '';
+  // The ordered list of streamed deliveries (one entry per progress
+  // post). Rows written before chunk tracking existed have no stored
+  // list (NULL column): fall back to a single chunk holding the whole
+  // accumulated text, or no chunks when nothing was streamed.
+  let progressChunks = null;
+  if (row.progress_chunks != null) {
+    try {
+      const parsed = JSON.parse(row.progress_chunks);
+      if (Array.isArray(parsed)) {
+        progressChunks = parsed.filter((c) => typeof c === 'string');
+      }
+    } catch {
+      progressChunks = null;
+    }
+  }
+  if (progressChunks === null) progressChunks = progress ? [progress] : [];
   return {
     id: row.id,
     device_id: row.device_id,
@@ -41,7 +58,8 @@ function taskFromRow(row) {
     status: row.status,
     created_at: row.created_at,
     claimed_at: row.claimed_at,
-    progress: row.progress ?? '',
+    progress,
+    progress_chunks: progressChunks,
     result: row.result === null ? null : JSON.parse(row.result),
     updated_at: row.updated_at,
   };
@@ -75,6 +93,7 @@ export class Store {
         created_at TEXT NOT NULL,
         claimed_at TEXT,
         progress TEXT NOT NULL DEFAULT '',
+        progress_chunks TEXT,
         result TEXT,
         updated_at TEXT NOT NULL
       );
@@ -85,6 +104,13 @@ export class Store {
     const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all();
     if (!taskColumns.some((c) => c.name === 'progress')) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN progress TEXT NOT NULL DEFAULT ''");
+    }
+    // Databases created before per-delivery chunk tracking have no
+    // progress_chunks column; add it in place. Existing rows keep NULL
+    // there and taskFromRow derives the fallback (one chunk = the
+    // whole accumulated text) until the next append rewrites the list.
+    if (!taskColumns.some((c) => c.name === 'progress_chunks')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN progress_chunks TEXT');
     }
     // Databases created before device self-registration have no status
     // column; add it in place. Existing devices were all created by the
@@ -146,10 +172,19 @@ export class Store {
   }
 
   insertTask(t) {
+    const progress = t.progress ?? '';
+    // Tasks imported from the legacy JSON store (or created before
+    // chunk tracking) carry no chunk list: derive the same fallback
+    // taskFromRow would — one chunk holding the whole text.
+    const chunks = Array.isArray(t.progress_chunks)
+      ? t.progress_chunks.filter((c) => typeof c === 'string')
+      : progress
+        ? [progress]
+        : [];
     this.db
       .prepare(
-        `INSERT INTO tasks (id, device_id, instruction, context, status, created_at, claimed_at, progress, result, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, device_id, instruction, context, status, created_at, claimed_at, progress, progress_chunks, result, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         t.id,
@@ -159,7 +194,8 @@ export class Store {
         t.status,
         t.created_at,
         t.claimed_at ?? null,
-        t.progress ?? '',
+        progress,
+        JSON.stringify(chunks),
         t.result == null ? null : JSON.stringify(t.result),
         t.updated_at,
       );
@@ -213,10 +249,16 @@ export class Store {
   }
 
   updateTask(task) {
+    const progress = task.progress ?? '';
+    const chunks = Array.isArray(task.progress_chunks)
+      ? task.progress_chunks.filter((c) => typeof c === 'string')
+      : progress
+        ? [progress]
+        : [];
     this.db
       .prepare(
         `UPDATE tasks SET device_id = ?, instruction = ?, context = ?, status = ?,
-         claimed_at = ?, progress = ?, result = ?, updated_at = ? WHERE id = ?`,
+         claimed_at = ?, progress = ?, progress_chunks = ?, result = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         task.device_id,
@@ -224,14 +266,19 @@ export class Store {
         task.context == null ? null : JSON.stringify(task.context),
         task.status,
         task.claimed_at ?? null,
-        task.progress ?? '',
+        progress,
+        JSON.stringify(chunks),
         task.result == null ? null : JSON.stringify(task.result),
         task.updated_at,
         task.id,
       );
   }
 
-  // Append one progress chunk to a claimed task. Chunks are sections:
+  // Append one progress chunk to a claimed task. Each post is one
+  // delivery: the ordered chunk list is stored (progress_chunks, with
+  // the junction normalisation below applied) so consumers can render
+  // one card per delivery, while the joined
+  // `progress` text stays for compatibility. Chunks are sections:
   // when the task already has progress, the junction is normalised to
   // exactly one paragraph break ("\n\n") — trailing newlines of the
   // stored text and leading newlines of the chunk are trimmed first,
@@ -246,21 +293,29 @@ export class Store {
   appendProgress(id, chunk, maxTotalChars) {
     const task = this.getTask(id);
     if (!task || task.status !== 'claimed') return null;
-    let next;
+    // The chunk list is maintained alongside the joined text with the
+    // invariant progress === progress_chunks.join("\n\n"), using the
+    // same junction normalisation as the text: a later chunk loses its
+    // leading newlines, and the previous chunk's trailing newlines are
+    // absorbed into the junction (a previous chunk that was nothing
+    // but newlines drops out entirely — the head==='' case above).
+    let chunks;
     if (!task.progress) {
-      next = chunk;
+      chunks = [chunk];
     } else {
       const tail = chunk.replace(/^[\r\n]+/, '');
       if (tail === '') return task;
-      const head = task.progress.replace(/[\r\n]+$/, '');
-      next = head === '' ? tail : `${head}\n\n${tail}`;
+      const prev = task.progress_chunks.slice();
+      const strippedLast = (prev.pop() ?? '').replace(/[\r\n]+$/, '');
+      chunks = strippedLast ? [...prev, strippedLast, tail] : [...prev, tail];
     }
+    const next = chunks.join('\n\n');
     const { changes } = this.db
       .prepare(
-        `UPDATE tasks SET progress = ?, updated_at = ?
+        `UPDATE tasks SET progress = ?, progress_chunks = ?, updated_at = ?
          WHERE id = ? AND status = 'claimed' AND length(?) <= ?`,
       )
-      .run(next, new Date().toISOString(), id, next, maxTotalChars);
+      .run(next, JSON.stringify(chunks), new Date().toISOString(), id, next, maxTotalChars);
     return changes > 0 ? this.getTask(id) : null;
   }
 

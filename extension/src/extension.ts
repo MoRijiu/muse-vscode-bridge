@@ -2,9 +2,9 @@
 //
 // Connects this VS Code window to a muse-vscode-bridge relay the user
 // controls, answers tool calls from their Muse (PROTOCOL.md) —
-// read-only tools directly, write tools only through the local
-// confirmation in writeTools.ts — and lets the user send tasks to
-// Muse from the editor.
+// read tools directly, write tools through the local confirmation in
+// writeTools.ts — and lets the user send tasks to Muse from the
+// editor.
 //
 // The device key lives only in VS Code SecretStorage. It is never
 // written to settings, never logged, and never shown after entry.
@@ -33,7 +33,6 @@ const SELECTION_CONTEXT_CAP = 4_000;
 interface BridgeConfig {
   relayUrl: string;
   deviceId: string;
-  mode: string;
 }
 
 type ConnState = 'not-configured' | 'connecting' | 'connected' | 'offline' | 'pending';
@@ -83,7 +82,10 @@ function readConfig(): BridgeConfig {
     // slashes) so every consumer sees the same base URL.
     relayUrl: resolveRelayUrl(cfg.get<string>('relayUrl')),
     deviceId: (cfg.get<string>('deviceId') ?? '').trim(),
-    mode: cfg.get<string>('mode') ?? 'read-only',
+    // The museBridge.mode setting is deprecated and ignored (kept in
+    // package.json only so existing settings files still parse):
+    // permissions are not modal — read tools run directly, writes go
+    // through allowWrites + the per-change local confirmation.
   };
 }
 
@@ -341,7 +343,7 @@ async function connect(): Promise<void> {
     return;
   }
   setStatus('connecting', `Connecting to ${cfg.relayUrl}`);
-  log(`connecting to relay ${cfg.relayUrl} as device ${cfg.deviceId} (mode: ${cfg.mode})`);
+  log(`connecting to relay ${cfg.relayUrl} as device ${cfg.deviceId}`);
   const socket = new WebSocket(wsUrlFor(cfg.relayUrl), {
     headers: { Authorization: `Bearer ${deviceKey}` },
   });
@@ -622,9 +624,9 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   const cfg = readConfig();
-  const writes = vscode.workspace.getConfiguration('museBridge').get<boolean>('allowWrites') ?? false;
+  const writes = vscode.workspace.getConfiguration('museBridge').get<boolean>('allowWrites') ?? true;
   log(
-    `Muse Bridge activated (mode: ${cfg.mode}; write tools ${writes ? 'enabled — every write needs local confirmation' : 'disabled (museBridge.allowWrites is off)'})`,
+    `Muse Bridge activated (write tools ${writes ? 'open — every write needs local confirmation' : 'off (museBridge.allowWrites is off)'})`,
   );
   void (async () => {
     const key = await getDeviceKey();
