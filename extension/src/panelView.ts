@@ -11,9 +11,9 @@
 // blank-line boundary are parsed and rendered once, and only the
 // trailing still-growing block is shown as plain text (see
 // splitStreamText / prepareStreamRender). When the task lands, the
-// streamed body stays — the tail block is finalised in place and the
-// result summary drops to a small footer line instead of replacing
-// the answer.
+// streamed body stays — the tail block is finalised in place and only
+// a minimal status line (state, plus a clamped reason on failure)
+// appears under it instead of the body being replaced.
 //
 // Security rules baked in here:
 // - The document carries a strict CSP: scripts run only with the
@@ -49,9 +49,9 @@ export interface TaskItem {
   /** While claimed: the raw text of the trailing, still-growing block. */
   streamTail: string;
   /**
-   * Small status line shown under a finished answer when the streamed
-   * body is kept and the result summary would otherwise be lost
-   * (e.g. "完成 · <summary>"); '' when there is nothing to add.
+   * Small status line shown under a finished answer: just the state
+   * ("完成"), or state + a clamped reason for failures
+   * ("失败 · <reason>"); '' while the task is unfinished.
    */
   answerFooter: string;
   createdAt: string;
@@ -158,6 +158,16 @@ export function composerKeyAction(e: ComposerKeyEvent): ComposerKeyAction {
   if (e.key !== 'Enter' || e.isComposing) return 'none';
   if (e.shiftKey || e.ctrlKey || e.metaKey) return 'newline';
   return 'send';
+}
+
+/**
+ * True when the composer holds something sendable: any non-whitespace
+ * content. Empty or whitespace-only text can never become a task —
+ * the webview greys the send button out on this predicate (and its
+ * send path no-ops), and the host re-checks before submitting.
+ */
+export function canSend(text: string): boolean {
+  return typeof text === 'string' && text.trim().length > 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -397,8 +407,8 @@ function capText(value: string, cap: number): string {
  * claimed, the streaming progress; once it finishes, the accumulated
  * progress stays as the body (the user watched it being written — it
  * is never swapped out), and the result summary only takes over when
- * nothing was streamed. The summary is not lost in that case: it is
- * shown as a footer line instead (see completionFooter).
+ * nothing was streamed. Underneath sits only a minimal status line
+ * (see completionFooter) — the summary is not repeated there.
  */
 export function displayAnswer(
   status: string,
@@ -414,17 +424,27 @@ export function displayAnswer(
   return { source: 'none', text: '' };
 }
 
+/** Max characters of a failure reason kept in the completion footer. */
+export const FOOTER_REASON_CAP = 80;
+
 /**
- * The small status line under a finished answer: when the streamed
- * body is kept as the answer, the result summary moves here so it is
- * still visible ("完成 · <summary>" / "失败 · <summary>"). Returns ''
- * when there is no summary, when nothing was streamed (the summary IS
- * the body then), or when the summary adds nothing over the body.
+ * The small status line under a finished answer — deliberately
+ * minimal. For a done task it is just the state ("完成"): the full
+ * answer body is already on screen, so the result summary is NOT
+ * repeated here (it used to trail a whole paragraph after "完成 · ",
+ * which drowned the answer). For a failed task the reason matters,
+ * so it is carried — clamped to FOOTER_REASON_CAP characters with an
+ * ellipsis — but only when the streamed body is what is shown; when
+ * nothing was streamed the summary already IS the body, and the
+ * footer is just the state ("失败").
  */
 export function completionFooter(status: string, summary: string, progress: string): string {
-  if (status !== 'done' && status !== 'failed') return '';
-  if (!progress || !summary || summary === progress) return '';
-  return `${status === 'done' ? '完成' : '失败'} · ${summary}`;
+  if (status === 'done') return '完成';
+  if (status !== 'failed') return '';
+  if (!progress || !summary || summary === progress) return '失败';
+  const reason =
+    summary.length > FOOTER_REASON_CAP ? `${summary.slice(0, FOOTER_REASON_CAP)}…` : summary;
+  return `失败 · ${reason}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -602,6 +622,7 @@ const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const ICON_POWER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/></svg>';
 const ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
 const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const ICON_CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
 
 export function buildPanelHtml(nonce: string, cspSource: string): string {
   return `<!DOCTYPE html>
@@ -695,9 +716,13 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .composer-row .hint { color: var(--vscode-descriptionForeground); font-size: 0.8em; flex: 1; text-align: right; }
   .send-btn { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; width: 26px; height: 26px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; flex: none; }
   .send-btn:hover { background: var(--vscode-button-hoverBackground); }
-  .send-btn:disabled { opacity: 0.45; cursor: default; }
+  .send-btn:disabled { background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2)); color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground)); cursor: default; pointer-events: none; }
   .send-btn svg { width: 14px; height: 14px; }
   .error { color: var(--vscode-errorForeground); margin-top: 6px; white-space: pre-wrap; }
+  .notice { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; font-size: 0.92em; background: var(--vscode-editorWidget-background); border-bottom: 1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, rgba(128,128,128,0.25))); flex: none; }
+  .notice.error { color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, var(--vscode-editorWidget-background)); border-bottom-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
+  .notice .notice-text { flex: 1; white-space: pre-wrap; word-break: break-word; padding-top: 2px; }
+  .notice .icon-btn svg { width: 13px; height: 13px; }
 </style>
 </head>
 <body>
@@ -712,6 +737,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     <button class="icon-btn" id="toggleBtn" title="Connect">${ICON_POWER}</button>
   </header>
   <div class="meta" id="metaLine" style="display:none"></div>
+  <div class="notice" id="notice" style="display:none">
+    <span class="notice-text" id="noticeText"></span>
+    <button class="icon-btn" id="noticeClose" title="Dismiss">${ICON_CLOSE}</button>
+  </div>
   <main id="stream"></main>
   <footer>
     <div class="composer">
@@ -719,7 +748,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       <div class="composer-row">
         <span class="chip" id="contextChip">No active file</span>
         <span class="hint">Enter 发送 · Shift+Enter 换行</span>
-        <button class="send-btn" id="sendBtn" title="Send to Muse">${ICON_SEND}</button>
+        <button class="send-btn" id="sendBtn" title="Send to Muse" disabled>${ICON_SEND}</button>
       </div>
     </div>
     <div class="error" id="error"></div>
@@ -736,9 +765,32 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   const errorBox = document.getElementById('error');
   const contextChip = document.getElementById('contextChip');
   const toggleBtn = document.getElementById('toggleBtn');
+  const noticeBox = document.getElementById('notice');
+  const noticeText = document.getElementById('noticeText');
   let configured = false;
   let connState = 'offline';
   let sending = false;
+  let pairingPending = false;
+
+  // Mirror of canSend in the host's panelView.ts: only non-whitespace
+  // composer text is sendable. The send button greys out on this and
+  // the send path itself no-ops, so an empty task can never be posted.
+  function canSend(text) {
+    return !!text && text.trim().length > 0;
+  }
+
+  function updateSendBtn() {
+    sendBtn.disabled = !configured || sending || pairingPending || !canSend(textarea.value);
+  }
+
+  // Host-originated feedback (task outcomes, connection and pairing
+  // errors) arrives as a 'notice' message and renders here as a
+  // dismissible inline bar — the panel is the UI now, not OS toasts.
+  function showNotice(text, tone) {
+    noticeText.textContent = text || '';
+    noticeBox.className = 'notice' + (tone === 'error' ? ' error' : '');
+    noticeBox.style.display = text ? '' : 'none';
+  }
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -792,7 +844,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   // trailing still-growing block is plain text, updated in place.
   // When the task lands, the tail is finalised by appending the
   // remaining parsed blocks — the streamed body is never replaced —
-  // and the result summary drops to a small footer line.
+  // and only a minimal status line appears in the footer.
   // ------------------------------------------------------------------
   const turns = new Map();
   let noticeEl = null;
@@ -1056,7 +1108,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   function render(state) {
     configured = !!state.configured;
     connState = state.connState || 'offline';
-    const pairingPending = state.deviceStatus === 'pending';
+    pairingPending = state.deviceStatus === 'pending';
     dot.className = 'dot' + (connState === 'connected' ? ' connected' : (connState === 'connecting' || pairingPending) ? ' connecting' : '');
     statusText.textContent = pairingPending ? 'Waiting for approval' : state.connLabel;
     toggleBtn.title = (connState === 'connected' || connState === 'connecting') ? 'Disconnect' : 'Connect';
@@ -1069,7 +1121,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }
     contextChip.textContent = state.activeFile ? state.activeFile : 'No active file';
     contextChip.title = state.activeFile ? 'Active file attached as context: ' + state.activeFile : 'No active file — tasks are sent without file context';
-    sendBtn.disabled = !configured || sending || pairingPending;
+    updateSendBtn();
     textarea.disabled = !configured || pairingPending;
 
     const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 48;
@@ -1113,11 +1165,13 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   }
 
   function send() {
+    // Empty or whitespace-only composer: a hard no-op (the button is
+    // greyed out in this state too) — no empty task is ever posted.
+    if (!canSend(textarea.value)) return;
     const instruction = textarea.value.trim();
-    if (!instruction) { errorBox.textContent = 'Instruction is required'; return; }
     errorBox.textContent = '';
     sending = true;
-    sendBtn.disabled = true;
+    updateSendBtn();
     vscode.postMessage({ type: 'send', instruction });
   }
 
@@ -1135,7 +1189,13 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     e.preventDefault();
     send();
   });
-  textarea.addEventListener('input', autoGrow);
+  textarea.addEventListener('input', () => {
+    autoGrow();
+    updateSendBtn();
+  });
+  document.getElementById('noticeClose').addEventListener('click', () => {
+    noticeBox.style.display = 'none';
+  });
   document.getElementById('refreshBtn').addEventListener('click', () => {
     vscode.postMessage({ type: 'refresh' });
   });
@@ -1149,8 +1209,9 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   window.addEventListener('message', (event) => {
     const msg = event.data;
     if (msg.type === 'state') render(msg);
-    else if (msg.type === 'sent') { textarea.value = ''; autoGrow(); sending = false; sendBtn.disabled = !configured; }
-    else if (msg.type === 'sendError') { errorBox.textContent = msg.error; sending = false; sendBtn.disabled = !configured; }
+    else if (msg.type === 'sent') { textarea.value = ''; autoGrow(); sending = false; updateSendBtn(); }
+    else if (msg.type === 'sendError') { errorBox.textContent = msg.error; sending = false; updateSendBtn(); }
+    else if (msg.type === 'notice') showNotice(msg.text, msg.tone);
     else if (msg.type === 'copied') flashCopied(msg.key);
     else if (msg.type === 'copyError') { errorBox.textContent = msg.error || 'Copy failed'; }
   });

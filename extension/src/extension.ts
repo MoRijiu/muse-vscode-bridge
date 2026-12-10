@@ -53,6 +53,18 @@ function log(line: string): void {
   output.appendLine(`[${new Date().toISOString()}] ${line}`);
 }
 
+/**
+ * Surface feedback in the sidebar panel as an inline notice — the
+ * panel is the extension's UI, so nothing is shown as a VS Code toast
+ * notification. Pass `reveal` when the triggering action was invoked
+ * from elsewhere (e.g. the command palette) and the panel may not be
+ * open yet, so the notice is actually seen.
+ */
+function notifyPanel(text: string, tone: 'info' | 'error' = 'info', reveal = false): void {
+  panel?.showNotice(text, tone);
+  if (reveal) panel?.reveal();
+}
+
 function readConfig(): BridgeConfig {
   const cfg = vscode.workspace.getConfiguration('museBridge');
   return {
@@ -220,7 +232,7 @@ async function registerNewIdentity(relayUrl: string): Promise<void> {
       outcome.httpStatus !== undefined
         ? ` (${outcome.httpStatus}: ${outcome.error})`
         : ` (${outcome.error})`;
-    void vscode.window.showErrorMessage(`Muse Bridge: registration failed${where}`);
+    notifyPanel(`Muse Bridge: registration failed${where}`, 'error', true);
     log(`device registration failed${where}`);
     return;
   }
@@ -230,10 +242,12 @@ async function registerNewIdentity(relayUrl: string): Promise<void> {
   deviceStatus = 'pending';
   setStatus('pending', `Device ${identity.deviceId} registered — waiting for approval`);
   log(`registered device ${identity.deviceId} with relay ${relayUrl}; waiting for approval`);
-  void vscode.window.showInformationMessage(
-    `Muse Bridge: device ${identity.deviceId} is registered and waiting for approval. ` +
+  notifyPanel(
+    `Device ${identity.deviceId} is registered and waiting for approval. ` +
       'The relay owner can approve it in the admin console (or ask Muse to approve it); ' +
       'this VS Code connects automatically once approved.',
+    'info',
+    true,
   );
   startPendingPoll();
 }
@@ -301,8 +315,10 @@ async function resetIdentity(): Promise<void> {
   deviceStatus = '';
   setStatus('not-configured');
   log('device identity reset by user');
-  void vscode.window.showInformationMessage(
-    'Muse Bridge: device identity reset. Run "Muse Bridge: Connect / Reconnect" to pair again.',
+  notifyPanel(
+    'Device identity reset. Run "Muse Bridge: Connect / Reconnect" to pair again.',
+    'info',
+    true,
   );
 }
 
@@ -453,7 +469,10 @@ function buildTaskContext(): Record<string, unknown> {
   return context;
 }
 
-/** Poll a submitted task and toast its outcome (shared by command + panel). */
+/** Poll a submitted task and report its outcome in the panel (shared
+ *  by command + panel). The finished task itself lands in the panel's
+ *  conversation on refresh; the notice covers command-sent tasks whose
+ *  outcome the user would otherwise have to go looking for. */
 async function watchTaskResult(cfg: BridgeConfig, deviceKey: string, taskId: string): Promise<void> {
   for (let round = 0; round < TASK_POLL_MAX_ROUNDS; round++) {
     await new Promise((r) => setTimeout(r, TASK_POLL_INTERVAL_MS));
@@ -464,16 +483,16 @@ async function watchTaskResult(cfg: BridgeConfig, deviceKey: string, taskId: str
       const summary = String(task.result?.summary ?? '');
       log(`task ${taskId} ${status}: ${summary}`);
       if (status === 'done') {
-        void vscode.window.showInformationMessage(`Muse finished your task: ${summary}`);
+        notifyPanel(`Muse finished your task: ${summary}`);
       } else {
-        void vscode.window.showWarningMessage(`Muse could not finish your task: ${summary}`);
+        notifyPanel(`Muse could not finish your task: ${summary}`, 'error');
       }
       void panel?.refresh();
       return;
     }
   }
   log(`task ${taskId}: still pending after polling window`);
-  void vscode.window.showWarningMessage('Muse Bridge: task is still pending — check the Muse Bridge log later for its result.');
+  notifyPanel('Task is still pending — its result will appear in this panel when Muse finishes.');
 }
 
 /**
@@ -486,10 +505,16 @@ async function submitAndWatch(
   deviceKey: string,
   instruction: string,
 ): Promise<{ ok: true; taskId: string } | { ok: false; httpStatus?: number; error: string }> {
+  // Defence in depth: no caller may turn an empty instruction into a
+  // task (the panel composer and the input box already refuse, but
+  // this is the one path every submission funnels through).
+  if (!instruction.trim()) return { ok: false, error: 'Instruction is required' };
   const outcome = await submitTask(cfg.relayUrl, deviceKey, instruction, buildTaskContext());
   if (!outcome.ok) return outcome;
   log(`task submitted: ${outcome.taskId}`);
-  void vscode.window.showInformationMessage('Muse Bridge: task sent to Muse — waiting for the result…');
+  // No "task sent" toast: the queued task appears in the panel's
+  // conversation right away.
+  void panel?.refresh();
   void watchTaskResult(cfg, deviceKey, outcome.taskId);
   return { ok: true, taskId: outcome.taskId };
 }
@@ -507,15 +532,15 @@ async function sendTask(): Promise<void> {
     validateInput: (v) => (v.trim() ? undefined : 'Instruction is required'),
     ignoreFocusOut: true,
   });
-  if (!instruction) return;
+  if (!instruction || !instruction.trim()) return;
 
   const outcome = await submitAndWatch(cfg, deviceKey, instruction);
   if (!outcome.ok) {
     if (outcome.httpStatus !== undefined) {
-      void vscode.window.showErrorMessage(`Muse Bridge: relay rejected the task (${outcome.httpStatus}: ${outcome.error})`);
+      notifyPanel(`Relay rejected the task (${outcome.httpStatus}: ${outcome.error})`, 'error', true);
       log(`task submit failed: ${outcome.httpStatus} ${outcome.error}`);
     } else {
-      void vscode.window.showErrorMessage(`Muse Bridge: could not reach the relay (${outcome.error})`);
+      notifyPanel(`Could not reach the relay (${outcome.error})`, 'error', true);
     }
   }
 }
