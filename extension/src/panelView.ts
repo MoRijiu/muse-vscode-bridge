@@ -6,17 +6,19 @@
 // The panel is a conversation view (Codex-extension style): the user's
 // instructions and Muse's answers sit in chat bubbles, with a
 // chat-style read receipt under the user's bubble and a small muted
-// timestamp line above each side's bubble(s). Each top-level section
-// of an answer is its own assistant bubble, so consecutive replies
-// stay visually distinct. While a task is claimed, its accumulated
-// `progress` text streams in formatted, append-only at block level:
-// blocks terminated by a blank-line boundary are parsed and rendered
-// once (each as its own bubble), and only the trailing still-growing
-// block is shown as plain text (see splitStreamText /
-// prepareStreamRender). When the task lands, the streamed body stays —
-// the tail block is finalised in place and only a minimal status line
-// (state, plus a clamped reason on failure) appears under it instead
-// of the body being replaced.
+// timestamp line above each side's bubble(s). One assistant card
+// wraps ONE WHOLE REPLY — every block of a task's answer renders
+// inside that task's single card, in order — so one message reads
+// as one message however many sections it streams in as. While a
+// task is claimed, its accumulated `progress` text streams in
+// formatted, append-only at block level: blocks terminated by a
+// blank-line boundary are parsed and rendered once (inside the
+// card), and only the trailing still-growing block is shown as
+// plain text (see splitStreamText / prepareStreamRender). When the
+// task lands, the streamed body stays — the tail block is finalised
+// in place inside the same card and only a minimal status line
+// (state, plus a clamped reason on failure) appears under it
+// instead of the body being replaced.
 //
 // Security rules baked in here:
 // - The document carries a strict CSP: scripts run only with the
@@ -72,7 +74,7 @@ export interface TaskItem {
    */
   userTimeText: string;
   /**
-   * Chat-style timestamp line shown above the assistant's bubbles:
+   * Chat-style timestamp line shown above the assistant's card:
    * the read time while the task is claimed, the completion time
    * once it lands; '' = no line (e.g. still queued).
    */
@@ -931,10 +933,18 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .turn.user { justify-content: flex-end; }
   .turn.assistant { flex-direction: column; align-items: flex-start; margin-top: 2px; }
   .time-line { text-align: center; color: var(--vscode-descriptionForeground); font-size: 0.8em; margin: 2px 0 5px; }
-  .assistant-stack { display: flex; flex-direction: column; gap: 6px; align-self: stretch; margin-right: 4px; }
   .bubble { border-radius: 12px; padding: 7px 11px; max-width: 88%; white-space: pre-wrap; overflow-wrap: break-word; }
   .user-bubble { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-bottom-right-radius: 4px; white-space: normal; max-width: 92%; }
-  .assistant-bubble { background: var(--vscode-input-background); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); border-radius: 10px; border-bottom-left-radius: 4px; padding: 8px 10px; white-space: normal; max-width: 100%; }
+  /* One card per task wraps the WHOLE reply: the input-background
+     surface (a surface that differs from the side bar on light and
+     dark themes) plus a defining border even where the colours
+     happen to be close. Full conversation width, 4px right margin
+     to clear the scrollbar. Blocks inside flow with the normal
+     .answer spacing — no per-block card of their own. */
+  .assistant-card { background: var(--vscode-input-background); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); border-radius: 10px; border-bottom-left-radius: 4px; padding: 8px 10px; align-self: stretch; margin-right: 4px; }
+  /* The streaming tail follows the settled blocks inside the card;
+     give it the paragraph gap once any block is on screen. */
+  .assistant-card .answer:not(:empty) ~ .stream-text { margin-top: var(--space-para); }
   .receipt { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 3px; font-size: 0.8em; color: var(--vscode-descriptionForeground); }
   .receipt .checks { display: inline-flex; align-items: center; }
   .receipt .checks svg { width: 12px; height: 12px; }
@@ -1222,16 +1232,17 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   // its DOM nodes between polls (turns are keyed by task id) and only
   // the delta is applied — a status change touches only the receipt,
   // the activity indicator and the footer, never the answer nodes.
-  // Every top-level section of the answer is its OWN assistant
-  // bubble, so consecutive replies read as separate messages. While
-  // a task is claimed, the answer streams formatted at block level:
-  // settled blocks (blank-line terminated, pre-parsed by the host)
-  // are appended once — each as a new bubble — and never touched
-  // again; only the trailing still-growing block is plain text in
-  // the current (last) bubble, updated in place. When the task
-  // lands, the tail bubble is retired and the remaining parsed
-  // blocks are appended as bubbles — the streamed body is never
-  // replaced — and only a minimal status line appears in the footer.
+  // One assistant card wraps the task's WHOLE reply: every block of
+  // the answer renders inside the single card, in order, so one
+  // message reads as one message. While a task is claimed, the
+  // answer streams formatted at block level: settled blocks
+  // (blank-line terminated, pre-parsed by the host) are appended
+  // once — inside the card — and never touched again; only the
+  // trailing still-growing block is plain text, also inside the
+  // card, updated in place. When the task lands, the tail retires
+  // and the remaining parsed blocks are appended into the same
+  // card — the streamed body is never replaced — and only a
+  // minimal status line appears in the footer.
   // ------------------------------------------------------------------
   const turns = new Map();
   let noticeEl = null;
@@ -1325,7 +1336,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   // --- chat timestamps: each side of a turn gets a small muted,
   // centered time line above its bubble(s) (WeChat-style) — the
   // user's send time above the user bubble, the assistant's read /
-  // completion time above the assistant bubbles. Always visible;
+  // completion time above the assistant card. Always visible;
   // the text is pre-formatted by the host (formatChatTime). ---
 
   // Mirror of planBlockAppend in the host's panelView.ts.
@@ -1334,14 +1345,12 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     return { reset: false, appendFrom: renderedCount };
   }
 
-  // One settled answer section = one assistant bubble, inserted into
-  // the stack just before the always-last tail bubble.
-  function addAssistantBubble(rec, block) {
-    const bubble = el('div', 'bubble assistant-bubble');
-    const box = el('div', 'answer');
-    renderBlocks(box, [block]);
-    bubble.appendChild(box);
-    rec.stack.insertBefore(bubble, rec.tailBubble);
+  // One settled answer block, appended inside the turn's single
+  // assistant card (into its persistent .answer box). Blocks land in
+  // order and are never touched again — the card grows in place as
+  // the reply streams in.
+  function appendAnswerBlock(rec, block) {
+    renderBlocks(rec.answerBox, [block]);
   }
 
   // The user's own bubble renders the Markdown they typed through
@@ -1360,27 +1369,22 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }
   }
 
-  // Fallback bubble for a plain-text answer with no parsed blocks.
-  function addAssistantTextBubble(rec, text) {
-    const bubble = el('div', 'bubble assistant-bubble');
-    const box = el('div', 'answer');
-    box.appendChild(el('p', '', text));
-    bubble.appendChild(box);
-    rec.stack.insertBefore(bubble, rec.tailBubble);
+  // Fallback content for a plain-text answer with no parsed blocks:
+  // a single paragraph inside the same card.
+  function appendAnswerText(rec, text) {
+    rec.answerBox.appendChild(el('p', '', text));
   }
 
-  function clearSettledBubbles(rec) {
-    for (const child of [...rec.stack.children]) {
-      if (child !== rec.tailBubble) child.remove();
-    }
+  function clearSettledBlocks(rec) {
+    rec.answerBox.textContent = '';
     rec.settledCount = 0;
   }
 
   function resetStream(rec) {
-    clearSettledBubbles(rec);
+    clearSettledBlocks(rec);
     rec.tailEl.textContent = '';
     rec.tailText = '';
-    rec.tailBubble.style.display = 'none';
+    rec.card.style.display = 'none';
   }
 
   function createTurn(t) {
@@ -1405,12 +1409,15 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     assistantTimeLine.style.display = 'none';
     root.appendChild(assistantTimeLine);
     const assistantTurn = el('div', 'turn assistant');
-    const stack = el('div', 'assistant-stack');
-    // The tail bubble is the stack's permanent last child: it holds
-    // the still-growing plain-text block and the activity indicator.
-    // Settled section bubbles are inserted before it; at completion
-    // it is hidden and the remaining sections take its place.
-    const tailBubble = el('div', 'bubble assistant-bubble');
+    // ONE card per task holds the whole reply. Settled blocks append
+    // into the card's persistent .answer box, in order; the
+    // still-growing plain-text tail and the activity indicator live
+    // inside the card below them. At completion the tail retires and
+    // the remaining blocks take its place — the card itself never
+    // moves and nothing hops between cards.
+    const card = el('div', 'assistant-card');
+    const answerBox = el('div', 'answer');
+    card.appendChild(answerBox);
     const tailEl = el('div', 'stream-text');
     tailEl.style.display = 'none';
     const activity = el('span', 'activity');
@@ -1420,13 +1427,12 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     dots.appendChild(el('span', '', '.'));
     dots.appendChild(el('span', '', '.'));
     activity.appendChild(dots);
-    tailBubble.appendChild(tailEl);
-    tailBubble.appendChild(activity);
-    tailBubble.style.display = 'none';
-    stack.appendChild(tailBubble);
+    card.appendChild(tailEl);
+    card.appendChild(activity);
+    card.style.display = 'none';
     const footerEl = el('div', 'answer-footer');
     footerEl.style.display = 'none';
-    assistantTurn.appendChild(stack);
+    assistantTurn.appendChild(card);
     assistantTurn.appendChild(footerEl);
     root.appendChild(assistantTurn);
 
@@ -1441,7 +1447,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 
     const rec = {
       root, userBubble, receipt, checks, receiptLabel,
-      assistantTurn, stack, tailBubble, tailEl, footerEl, activity,
+      assistantTurn, card, answerBox, tailEl, footerEl, activity,
       userTimeLine, assistantTimeLine,
       instruction: t.instruction, status: '', mode: 'none',
       settledCount: 0, tailText: '', userTimeText: '', assistantTimeText: '',
@@ -1497,46 +1503,48 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         rec.mode = 'streaming';
         resetStream(rec);
       }
-      // Formatted streaming: each newly settled block becomes its own
-      // bubble, appended once; bubbles already on screen are never
-      // touched again.
+      // Formatted streaming: each newly settled block is appended
+      // once, inside the one card; blocks already on screen are
+      // never touched again.
       const blocks = t.streamSettledBlocks || [];
       const plan = planBlockAppend(rec.settledCount, blocks.length);
-      if (plan.reset) clearSettledBubbles(rec);
+      if (plan.reset) clearSettledBlocks(rec);
       for (let i = plan.appendFrom; i < blocks.length; i++) {
-        addAssistantBubble(rec, blocks[i]);
+        appendAnswerBlock(rec, blocks[i]);
       }
       rec.settledCount = blocks.length;
       // The still-growing tail block is the only plain-text part; it
-      // lives in the tail bubble (visible for the activity indicator
-      // even before any text lands).
+      // lives inside the card too, below the settled blocks (the
+      // card is visible for the activity indicator even before any
+      // text lands).
       const tail = t.streamTail || '';
       if (tail !== rec.tailText) {
         rec.tailEl.textContent = tail;
         rec.tailText = tail;
       }
       rec.tailEl.style.display = tail ? '' : 'none';
-      rec.tailBubble.style.display = '';
+      rec.card.style.display = '';
     } else if (t.status === 'done' || t.status === 'failed') {
       rec.activity.className = 'activity';
       if (rec.mode !== 'final') {
         rec.mode = 'final';
         // Finalise in place: the streamed settled blocks are a prefix
-        // of the final parse, so only the remainder is appended — as
-        // their own bubbles — and the tail bubble retires. The body
-        // the user watched is kept, never replaced.
+        // of the final parse, so only the remainder is appended —
+        // into the same card — and the tail retires. The body the
+        // user watched is kept, never replaced.
         const blocks = t.answerBlocks || [];
         const plan = planBlockAppend(rec.settledCount, blocks.length);
-        if (plan.reset) clearSettledBubbles(rec);
+        if (plan.reset) clearSettledBlocks(rec);
         const from = plan.reset ? 0 : plan.appendFrom;
         for (let i = from; i < blocks.length; i++) {
-          addAssistantBubble(rec, blocks[i]);
+          appendAnswerBlock(rec, blocks[i]);
         }
-        if (!blocks.length && t.answer) addAssistantTextBubble(rec, t.answer);
+        if (!blocks.length && t.answer) appendAnswerText(rec, t.answer);
         rec.settledCount = blocks.length;
         rec.tailEl.textContent = '';
         rec.tailText = '';
-        rec.tailBubble.style.display = 'none';
+        rec.tailEl.style.display = 'none';
+        rec.card.style.display = (blocks.length || t.answer) ? '' : 'none';
         const footer = t.answerFooter || '';
         rec.footerEl.textContent = footer;
         rec.footerEl.style.display = footer ? '' : 'none';
