@@ -80,7 +80,7 @@ class BridgeCliTest(unittest.TestCase):
     def setUp(self):
         REQUESTS.clear()
 
-    def run_cli(self, *args, token=TOKEN, extra_env=None):
+    def run_cli(self, *args, token=TOKEN, extra_env=None, stdin_text=None):
         env = dict(os.environ)
         env["BRIDGE_RELAY_URL"] = f"http://127.0.0.1:{self.port}"
         if token is None:
@@ -90,7 +90,8 @@ class BridgeCliTest(unittest.TestCase):
         if extra_env:
             env.update(extra_env)
         return subprocess.run([sys.executable, BRIDGE_PY, *args],
-                              capture_output=True, text=True, env=env, timeout=30)
+                              capture_output=True, text=True, env=env, timeout=30,
+                              input=stdin_text)
 
     def last_request(self):
         self.assertEqual(len(REQUESTS), 1)
@@ -140,6 +141,28 @@ class BridgeCliTest(unittest.TestCase):
         self.assertEqual((method, path), ("POST", "/v1/tasks/task_1/progress"))
         self.assertEqual(auth, f"Bearer {TOKEN}")
         self.assertEqual(body, {"text": "Section one."})
+
+    def test_progress_from_file_preserves_whitespace(self):
+        import tempfile
+        code = "def f():\n    return {\n        'a': 1,\n    }\n"
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
+                                         encoding="utf-8") as fh:
+            fh.write(code)
+            path = fh.name
+        try:
+            r = self.run_cli("progress", "task_1", "--file", path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, _, _, _, body = self.last_request()
+        self.assertEqual(body, {"text": code})
+
+    def test_progress_from_stdin_preserves_whitespace(self):
+        code = "if (x) {\n      return  y;\n}\n"
+        r = self.run_cli("progress", "task_1", "-", stdin_text=code)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, _, _, _, body = self.last_request()
+        self.assertEqual(body, {"text": code})
 
     def test_progress_rejects_empty_text(self):
         r = self.run_cli("progress", "task_1", "")
