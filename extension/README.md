@@ -5,8 +5,9 @@
 Let your Muse personal assistant work inside the VS Code workspace on
 your own machine — listing and reading files, checking diagnostics,
 searching code, and proposing file changes that you approve one by
-one in a local diff. Everything runs through a relay **you** control;
-nothing listens on your machine and no port needs opening.
+one in the panel (or let land automatically, if you choose). Everything
+runs through a relay **you** control; nothing listens on your machine
+and no port needs opening.
 
 > **Unofficial community project.** Not affiliated with, endorsed by,
 > or supported by Meta or Microsoft. "Muse" is a product of Meta
@@ -69,16 +70,24 @@ Three write tools, **on by default**:
 | `delete_file` | Delete a file (trash first, permanent fallback) |
 
 Write tools are open by default — the safety mechanism is not a
-gate but the confirmation itself: **every single change opens a diff
-in your VS Code and is applied only when you approve it** in the
-modal dialog (deletes confirm with path + size). No decision within
-five minutes, or a rejection, writes nothing. There is no
-auto-approve and no session-wide blanket approval. If you want this
-device to refuse writes entirely, set `museBridge.allowWrites:
-false` — write calls then fail with `writes_disabled`. Writes are
-confined to the open workspace folders, are text-only, capped at
-512 KB, and never touch `.git`. Terminal command execution does not
-exist yet; it is planned behind an allowlist plus local confirmation.
+gate but how each change lands, which is your
+`museBridge.writeApproval` setting (the selector in the panel's
+composer footer, or Settings). In **ask** mode (the default) **every
+single change first appears as a confirmation card with a rendered
+diff inside the Muse Bridge panel** — never a native popup — and is
+applied only when you click 批准 on the card (deletes show path +
+size and the removed content as an all-deletions diff). No decision
+within five minutes, or a rejection, writes nothing; there is no
+session-wide blanket approval. In **auto** mode changes apply
+immediately, and every applied write is recorded in the panel's
+变更 (Changes) entry with +/− stats and the same diff viewer, so you
+can review each change after the fact. If you want this device to
+refuse writes entirely, set `museBridge.allowWrites: false` — write
+calls then fail with `writes_disabled`. Writes are confined to the
+open workspace folders, are text-only, capped at 512 KB, never touch
+`.git`, and a file with unsaved editor changes is refused rather
+than overwritten. Terminal command execution does not exist yet; it
+is planned behind an allowlist plus local confirmation.
 
 ## The panel
 
@@ -93,7 +102,9 @@ blocks with copy / wrap-toggle buttons, quotes, task lists).
 **Enter** sends, **Shift+Enter** inserts a newline, and the composer
 can be dragged taller and shows a live Markdown preview while you
 type. A read receipt under your message tracks it: sent → read /
-working → done.
+working → done. The conversation is continuous: follow-ups carry the
+earlier turns, and the composer's **New conversation** button starts
+a fresh context whenever you want one.
 
 ## Install
 
@@ -122,7 +133,8 @@ setting — it reconnects automatically.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `museBridge.relayUrl` | `https://bridge.test.morijiu.cn` | Base URL of the relay this device connects to. Change it to use your own relay; the change disconnects and reconnects automatically. |
-| `museBridge.allowWrites` | `true` | Allow Muse to write files. On by default; every change still needs your local diff approval. Set to `false` to make this device refuse all writes. |
+| `museBridge.allowWrites` | `true` | Allow Muse to write files. On by default; how each change lands follows `museBridge.writeApproval`. Set to `false` to make this device refuse all writes. |
+| `museBridge.writeApproval` | `ask` | How writes are approved. `ask`: every change appears as a confirmation card with a diff in the Muse Bridge panel and applies only when you approve it there. `auto`: changes apply immediately and are recorded in the panel's change log with diffs for review. |
 
 (The `museBridge.deviceId` setting belongs to a legacy,
 admin-provisioned pairing flow — leave it empty; self-registered
@@ -141,10 +153,12 @@ devices keep their id in SecretStorage.)
   tool names, short argument summaries and outcomes — never file
   contents or keys.
 - **The relay cannot raise this extension's permissions.** Reads run
-  directly; every write needs a per-change local diff approval (and
-  writes can be switched off entirely with a local setting), so a
-  compromised relay or a leaked Muse-side token still cannot write
-  files or run commands through this extension.
+  directly; writes land under the approval mode you chose locally —
+  per-change panel approval by default, or immediate application if
+  you opted into auto-write (and writes can be switched off entirely
+  with a local setting) — so a compromised relay or a leaked
+  Muse-side token cannot change that mode, and still cannot run
+  commands through this extension.
 
 ## License
 
@@ -156,9 +170,9 @@ MIT
 
 **Muse Bridge for VS Code** —— 让你自己的 Muse 个人助理进入你本地
 VS Code 的工作区干活：列文件、读代码、查诊断、搜文本，还能提出改
-文件的方案，但每一处改动都必须先在本地 diff 里由你亲手点批准才
-落盘。所有流量都经过一台**由你掌控**的中继服务；你的机器上不开
-任何监听端口。
+文件的方案；每一处改动默认先在面板里由你亲手点批准才落盘（也可
+由你选择自动落盘）。所有流量都经过一台**由你掌控**的中继服务；
+你的机器上不开任何监听端口。
 
 > **非官方社区项目。** 与 Meta、微软均无隶属、背书或支持关系。
 > “Muse”是 Meta Platforms, Inc. 的产品；本插件只使用 Muse 公开
@@ -217,14 +231,20 @@ VS Code 的工作区干活：列文件、读代码、查诊断、搜文本，还
 | `edit_file` | 替换一处必须恰好出现一次的字符串 |
 | `delete_file` | 删除文件（先进回收站，失败再永久删除） |
 
-写工具默认开启——把关的不是开关，而是确认本身：**每一处改动都
-会先在这台 VS Code 里打开 diff，只有你点批准才落盘**（删除会以
-弹窗列出路径和大小让你确认）。五分钟内没决定、或你点了拒绝，就
-什么都不写。没有自动批准，也没有“本会话全部同意”。如果你想让
+写工具默认开启——把关的不是开关，而是每处改动怎么落盘，这由你
+的 `museBridge.writeApproval` 设置决定（面板输入区底部的选择器，
+或设置里改）。**批准写入**模式（默认）下，**每一处改动先在
+Muse Bridge 面板里出现一张带完整 diff 的确认卡片**——不是系统
+弹窗——你点卡片上的批准才落盘（删除会显示路径、大小，并把被删
+内容渲染成全删除的 diff）。五分钟内没决定、或你点了拒绝，就
+什么都不写；没有“本会话全部同意”。**自动写入**模式下改动立即
+落盘，每次已应用的写入都会记进面板的**变更**条目，带 +/− 行数
+统计，展开就是同一个 diff 查看器，事后可逐行核对。如果你想让
 这台设备彻底拒绝写入，把 `museBridge.allowWrites` 设为 `false`
 即可——写调用会以 `writes_disabled` 失败。写入只许落在已打开的
-工作区文件夹内、只许文本文件、上限 512 KB、永不碰 `.git`。执行
-终端命令目前不存在，规划中（白名单 + 本地确认）。
+工作区文件夹内、只许文本文件、上限 512 KB、永不碰 `.git`，且有
+未保存改动的文件会被拒绝而不是覆盖。执行终端命令目前不存在，
+规划中（白名单 + 本地确认）。
 
 ### 对话面板
 
@@ -235,7 +255,9 @@ VS Code 的工作区干活：列文件、读代码、查诊断、搜文本，还
 单独成卡），安全渲染 Markdown（表格、带复制/自动换行按钮的代码
 块、引用、任务列表等）。**Enter** 发送，**Shift+Enter** 换行；
 输入框可以拖高，打字时上方有实时 Markdown 预览。你发的消息下方
-有已读回执：已发送 → 已读 · 处理中 → 已完成。
+有已读回执：已发送 → 已读 · 处理中 → 已完成。对话是连续的：
+后续消息会带上前面的轮次；想换话题时点输入区的**新对话**按钮，
+即可从一段全新的上下文开始。
 
 ### 安装
 
@@ -261,7 +283,8 @@ VS Code 的工作区干活：列文件、读代码、查诊断、搜文本，还
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
 | `museBridge.relayUrl` | `https://bridge.test.morijiu.cn` | 本设备要连接的中继地址。改成你自己的中继即可，改完自动断开重连。 |
-| `museBridge.allowWrites` | `true` | 是否允许 Muse 写文件。默认开启；每处改动仍须你在本地 diff 里批准。设为 `false` 可让这台设备拒绝一切写入。 |
+| `museBridge.allowWrites` | `true` | 是否允许 Muse 写文件。默认开启；改动怎么落盘由 `museBridge.writeApproval` 决定。设为 `false` 可让这台设备拒绝一切写入。 |
+| `museBridge.writeApproval` | `ask` | 写入怎么批准。`ask`：每处改动先在 Muse Bridge 面板里出确认卡片（带 diff），你在卡片上点批准才落盘。`auto`：改动立即落盘，并记入面板变更日志（带 diff）供事后核对。 |
 
 （`museBridge.deviceId` 是旧版管理员预置配对流程的设置，留空即可；
 自注册设备的编号存在 SecretStorage 里。）
@@ -275,9 +298,10 @@ VS Code 的工作区干活：列文件、读代码、查诊断、搜文本，还
   监听。
 - **中继永不落盘代码内容**；日志只有工具名、简短参数摘要和结果，
   绝不含文件内容或密钥。
-- **中继无法给插件提权。** 读取直接进行；写入则逐次都要本地
-  diff 批准（还可以用本地设置彻底关掉），所以即使中继被攻破、
-  或 Muse 侧令牌泄露，也没法借这个插件写文件或跑命令。
+- **中继无法给插件提权。** 读取直接进行；写入按你本地选的批准
+  模式落盘——默认逐次在面板里批准，或你主动选了自动写入才立即
+  落盘（还可以用本地设置彻底关掉），所以即使中继被攻破、或
+  Muse 侧令牌泄露，也改不了这个模式，更没法借这个插件跑命令。
 
 ### 许可证
 

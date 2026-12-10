@@ -32,6 +32,27 @@ function deviceFromRow(row) {
   };
 }
 
+// Parse a stored history column into the sanitised turn list. The
+// relay sanitises at intake (server.js), so this only defends
+// against hand-edited or legacy rows: anything malformed drops out,
+// and rows from before the column existed report no history.
+function historyFromJson(raw) {
+  if (raw == null) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (e) =>
+        e &&
+        typeof e === 'object' &&
+        (e.role === 'user' || e.role === 'assistant') &&
+        typeof e.text === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
 function taskFromRow(row) {
   const progress = row.progress ?? '';
   // The ordered list of streamed deliveries (one entry per progress
@@ -55,6 +76,7 @@ function taskFromRow(row) {
     device_id: row.device_id,
     instruction: row.instruction,
     context: row.context === null ? null : JSON.parse(row.context),
+    history: historyFromJson(row.history),
     status: row.status,
     created_at: row.created_at,
     claimed_at: row.claimed_at,
@@ -89,6 +111,7 @@ export class Store {
         device_id TEXT NOT NULL,
         instruction TEXT NOT NULL,
         context TEXT,
+        history TEXT,
         status TEXT NOT NULL,
         created_at TEXT NOT NULL,
         claimed_at TEXT,
@@ -119,6 +142,12 @@ export class Store {
     const deviceColumns = this.db.prepare('PRAGMA table_info(devices)').all();
     if (!deviceColumns.some((c) => c.name === 'status')) {
       this.db.exec("ALTER TABLE devices ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+    }
+    // Databases created before continuous conversations have no
+    // history column; add it in place. Existing tasks keep NULL there
+    // and taskFromRow reports an empty history for them.
+    if (!taskColumns.some((c) => c.name === 'history')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN history TEXT');
     }
     this.closed = false;
     this.migrateFromJson(legacyJsonFile);
@@ -183,14 +212,15 @@ export class Store {
         : [];
     this.db
       .prepare(
-        `INSERT INTO tasks (id, device_id, instruction, context, status, created_at, claimed_at, progress, progress_chunks, result, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, device_id, instruction, context, history, status, created_at, claimed_at, progress, progress_chunks, result, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         t.id,
         t.device_id,
         t.instruction,
         t.context == null ? null : JSON.stringify(t.context),
+        JSON.stringify(Array.isArray(t.history) ? t.history : []),
         t.status,
         t.created_at,
         t.claimed_at ?? null,
@@ -257,13 +287,14 @@ export class Store {
         : [];
     this.db
       .prepare(
-        `UPDATE tasks SET device_id = ?, instruction = ?, context = ?, status = ?,
+        `UPDATE tasks SET device_id = ?, instruction = ?, context = ?, history = ?, status = ?,
          claimed_at = ?, progress = ?, progress_chunks = ?, result = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         task.device_id,
         task.instruction,
         task.context == null ? null : JSON.stringify(task.context),
+        JSON.stringify(Array.isArray(task.history) ? task.history : []),
         task.status,
         task.claimed_at ?? null,
         progress,

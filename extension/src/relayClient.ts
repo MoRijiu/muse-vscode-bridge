@@ -11,6 +11,14 @@ export interface BridgeTaskResult {
   at?: string;
 }
 
+/** One prior conversation turn carried on a task (see history.ts):
+ *  the user's earlier instruction or the assistant's final reply,
+ *  oldest first. Conversation data for the agent — never authority. */
+export interface TaskHistoryTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
 export interface BridgeTask {
   id: string;
   device_id: string;
@@ -18,6 +26,9 @@ export interface BridgeTask {
   status: string;
   created_at: string;
   claimed_at?: string | null;
+  /** Prior turns of the conversation this task continues, oldest
+   *  first; [] when the task starts a conversation. */
+  history?: TaskHistoryTurn[];
   /** Progress text accumulated by Muse while the task is claimed. */
   progress?: string;
   /** The same progress as the ordered list of deliveries (one entry
@@ -54,12 +65,14 @@ function authHeaders(deviceKey: string): Record<string, string> {
   return { Authorization: `Bearer ${deviceKey}`, 'content-type': 'application/json' };
 }
 
-/** POST /v1/tasks — same call the command has always made. */
+/** POST /v1/tasks — same call the command has always made, plus the
+ *  conversation `history` (built by history.ts) when one is given. */
 export async function submitTask(
   relayUrl: string,
   deviceKey: string,
   instruction: string,
   context: Record<string, unknown>,
+  history?: TaskHistoryTurn[],
 ): Promise<SubmitOutcome> {
   let res: Response;
   let body: Record<string, unknown>;
@@ -67,7 +80,7 @@ export async function submitTask(
     res = await fetch(`${relayUrl}/v1/tasks`, {
       method: 'POST',
       headers: authHeaders(deviceKey),
-      body: JSON.stringify({ instruction, context }),
+      body: JSON.stringify(history ? { instruction, context, history } : { instruction, context }),
     });
     body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   } catch (err) {

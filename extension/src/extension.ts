@@ -2,9 +2,11 @@
 //
 // Connects this VS Code window to a muse-vscode-bridge relay the user
 // controls, answers tool calls from their Muse (PROTOCOL.md) —
-// read tools directly, write tools through the local confirmation in
-// writeTools.ts — and lets the user send tasks to Muse from the
-// editor.
+// read tools directly, write tools through the owner's approval mode
+// (an in-panel confirmation card in 'ask' mode, immediate apply in
+// 'auto' mode; see writeOps.ts / writeUi.ts) — and lets the user
+// send tasks to Muse from the editor, each carrying the current
+// conversation's history (history.ts) so the dialogue is continuous.
 //
 // The device key lives only in VS Code SecretStorage. It is never
 // written to settings, never logged, and never shown after entry.
@@ -14,8 +16,10 @@ import * as path from 'node:path';
 import { hostname } from 'node:os';
 import WebSocket from 'ws';
 import { dispatchTool } from './tools';
-import { createWriteHost, registerWriteDiffProvider } from './writeTools';
+import { createWriteHost } from './writeTools';
 import type { WriteHost } from './writeOps';
+import { WriteUiCenter } from './writeUi';
+import { buildHistory } from './history';
 import { resolveWorkspacePath } from './pathGuard';
 import { fetchDeviceSelf, getTask, listOwnTasks, registerDevice, submitTask } from './relayClient';
 import { defaultDeviceLabel } from './identity';
@@ -47,9 +51,26 @@ let reconnectDelayMs = 1_000;
 let secrets: vscode.SecretStorage;
 let panel: PanelProvider | undefined;
 /** Host for the Phase 2 write tools (gate + local confirmation +
- *  workspace.fs). Created in activate(); the setting is read fresh on
- *  every call, so toggling museBridge.allowWrites needs no reload. */
+ *  workspace.fs). Created in activate(); the settings are read fresh
+ *  on every call, so toggling museBridge.allowWrites /
+ *  museBridge.writeApproval needs no reload. */
 let writeHost: WriteHost | undefined;
+/** Panel write-UI state: pending confirmation cards + the session
+ *  change log (writeUi.ts). In-memory only, created in activate(). */
+let writeUi: WriteUiCenter | undefined;
+/** New-conversation boundary: the id of the newest task when the
+ *  user last pressed 「新对话」; submissions build their history only
+ *  from tasks after it. Persisted in globalState so the reset
+ *  survives window reloads. */
+let conversationBoundary: string | null = null;
+/** Newest task id this window has seen (fallback boundary when the
+ *  relay cannot be listed at reset time). */
+let lastSeenTaskId: string | null = null;
+/** The activation context, kept for globalState access from the
+ *  panel's new-conversation handler. */
+let extensionContext: vscode.ExtensionContext | undefined;
+
+const CONVERSATION_BOUNDARY_KEY = 'museBridge.conversationBoundary';
 /** Device id of a self-generated identity (kept in SecretStorage next
  *  to the key). The museBridge.deviceId setting, when set, wins — it
  *  belongs to the legacy admin-provisioned flow. */
@@ -484,14 +505,41 @@ async function submitAndWatch(
   // task (the panel composer and the input box already refuse, but
   // this is the one path every submission funnels through).
   if (!instruction.trim()) return { ok: false, error: 'Instruction is required' };
-  const outcome = await submitTask(cfg.relayUrl, deviceKey, instruction, buildTaskContext());
+  // Continuous conversation: attach the prior turns of the current
+  // conversation (completed tasks after the 「新对话」 boundary) so
+  // the agent can resolve references against them. A listing failure
+  // degrades to an empty history — the task itself still goes out.
+  const priorTasks = await listOwnTasks(cfg.relayUrl, deviceKey);
+  const history = buildHistory(priorTasks ?? [], conversationBoundary);
+  const outcome = await submitTask(cfg.relayUrl, deviceKey, instruction, buildTaskContext(), history);
   if (!outcome.ok) return outcome;
-  log(`task submitted: ${outcome.taskId}`);
+  lastSeenTaskId = outcome.taskId;
+  log(`task submitted: ${outcome.taskId} (history: ${history.length} turns)`);
   // No "task sent" toast: the queued task appears in the panel's
   // conversation right away.
   void panel?.refresh();
   void watchTaskResult(cfg, deviceKey, outcome.taskId);
   return { ok: true, taskId: outcome.taskId };
+}
+
+/**
+ * 「新对话」: move the conversation boundary to the newest task this
+ * device has, so later submissions start with an empty history. The
+ * tasks themselves stay on the relay and in the panel — only the
+ * context window resets. Falls back to the newest task id this
+ * window has seen when the relay cannot be listed right now.
+ */
+async function startNewConversation(): Promise<void> {
+  let boundary = lastSeenTaskId;
+  const ensured = await ensureConfigured(false);
+  if (ensured) {
+    const tasks = await listOwnTasks(ensured.cfg.relayUrl, ensured.deviceKey);
+    if (tasks && tasks.length) boundary = tasks[0].id;
+  }
+  conversationBoundary = boundary;
+  await extensionContext?.globalState.update(CONVERSATION_BOUNDARY_KEY, boundary);
+  log(`conversation boundary reset (after task ${boundary ?? '∅'})`);
+  void panel?.refresh();
 }
 
 async function sendTask(): Promise<void> {
@@ -524,10 +572,24 @@ async function sendTask(): Promise<void> {
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel('Muse Bridge');
   secrets = context.secrets;
-  writeHost = createWriteHost();
-  context.subscriptions.push(registerWriteDiffProvider(), {
+  extensionContext = context;
+  conversationBoundary = context.globalState.get<string | null>(CONVERSATION_BOUNDARY_KEY) ?? null;
+  const center = new WriteUiCenter();
+  writeUi = center;
+  writeHost = createWriteHost(center);
+  // Panel write-UI wiring: any confirmation/change record change
+  // repaints the panel; a NEW pending confirmation also reveals it —
+  // in ask mode the user cannot approve a card they cannot see.
+  center.onChange = () => void panel?.refresh();
+  center.onNewPending = () => {
+    panel?.reveal();
+    void panel?.refresh();
+  };
+  context.subscriptions.push({
     dispose: () => {
       writeHost = undefined;
+      writeUi = undefined;
+      extensionContext = undefined;
     },
   });
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
@@ -589,7 +651,27 @@ export function activate(context: vscode.ExtensionContext): void {
       if (deviceStatus === 'pending') return [];
       const ensured = await ensureConfigured(false);
       if (!ensured) return undefined;
-      return listOwnTasks(ensured.cfg.relayUrl, ensured.deviceKey);
+      const tasks = await listOwnTasks(ensured.cfg.relayUrl, ensured.deviceKey);
+      if (tasks && tasks.length) lastSeenTaskId = tasks[0].id;
+      return tasks;
+    },
+    writeUi: {
+      listConfirmations: () => center.listConfirmations(),
+      listChanges: () => center.listChanges(),
+      decide: (id, decision) => {
+        center.decide(id, decision);
+      },
+      writeApproval: () =>
+        vscode.workspace.getConfiguration('museBridge').get<string>('writeApproval') === 'auto'
+          ? 'auto'
+          : 'ask',
+      setWriteApproval: (mode) => {
+        void vscode.workspace
+          .getConfiguration('museBridge')
+          .update('writeApproval', mode, vscode.ConfigurationTarget.Global);
+        log(`write approval mode set to ${mode} from the panel`);
+      },
+      newConversation: () => void startNewConversation(),
     },
   });
   context.subscriptions.push(
@@ -620,13 +702,24 @@ export function activate(context: vscode.ExtensionContext): void {
         void connect();
         void panel?.refresh();
       }
+      if (e.affectsConfiguration('museBridge.writeApproval')) {
+        // Changed in Settings (the panel selector writes the same
+        // setting): repaint so the selector shows the live value.
+        void panel?.refresh();
+      }
     }),
   );
 
   const cfg = readConfig();
-  const writes = vscode.workspace.getConfiguration('museBridge').get<boolean>('allowWrites') ?? true;
+  const bridgeCfg = vscode.workspace.getConfiguration('museBridge');
+  const writes = bridgeCfg.get<boolean>('allowWrites') ?? true;
+  const approval = bridgeCfg.get<string>('writeApproval') === 'auto' ? 'auto' : 'ask';
   log(
-    `Muse Bridge activated (write tools ${writes ? 'open — every write needs local confirmation' : 'off (museBridge.allowWrites is off)'})`,
+    `Muse Bridge activated (write tools ${
+      writes
+        ? `open — approval mode: ${approval === 'auto' ? 'auto-apply (museBridge.writeApproval)' : 'ask in panel (museBridge.writeApproval)'}`
+        : 'off (museBridge.allowWrites is off)'
+    })`,
   );
   void (async () => {
     const key = await getDeviceKey();

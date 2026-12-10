@@ -539,3 +539,115 @@ test('revoked device can no longer connect or submit', async () => {
     }),
   );
 });
+
+test('task history: a submitted history round-trips through inbox, claim and GET', async () => {
+  const history = [
+    { role: 'user', text: 'earlier question' },
+    { role: 'assistant', text: 'earlier answer' },
+    { role: 'user', text: 'follow-up context' },
+    { role: 'assistant', text: 'noted' },
+  ];
+  const created = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'continue please', history },
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(created.data.history, history, 'the create response carries the stored history');
+  const taskId = created.data.id;
+
+  const inbox = await api('GET', '/v1/inbox', { token: MUSE });
+  const queued = inbox.data.tasks.find((t) => t.id === taskId);
+  assert.ok(queued, 'the task is in the inbox');
+  assert.deepEqual(queued.history, history, 'the inbox payload carries the history for the agent');
+
+  const claim = await api('POST', `/v1/tasks/${taskId}/claim`, { token: MUSE });
+  assert.equal(claim.status, 200);
+  assert.deepEqual(claim.data.history, history, 'the claim payload carries the history');
+
+  const fetched = await api('GET', `/v1/tasks/${taskId}`, { token: deviceKey });
+  assert.deepEqual(fetched.data.history, history);
+
+  const result = await api('POST', `/v1/tasks/${taskId}/result`, {
+    token: MUSE,
+    body: { status: 'done', summary: 'continued' },
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.history, history, 'the history survives the result update');
+});
+
+test('task history: absent or malformed history is tolerated as an empty list', async () => {
+  const noHistory = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'fresh conversation' },
+  });
+  assert.equal(noHistory.status, 201);
+  assert.deepEqual(noHistory.data.history, [], 'a task without history behaves exactly as before');
+
+  const malformed = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'messy history', history: 'not-an-array' },
+  });
+  assert.equal(malformed.status, 201);
+  assert.deepEqual(malformed.data.history, []);
+
+  const mixed = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: {
+      instruction: 'partially messy',
+      history: [
+        { role: 'user', text: 'kept' },
+        { role: 'system', text: 'dropped: unknown role' },
+        { role: 'assistant' },
+        { text: 'dropped: no role' },
+        'dropped: not an object',
+        { role: 'assistant', text: 'also kept' },
+      ],
+    },
+  });
+  assert.equal(mixed.status, 201);
+  assert.deepEqual(mixed.data.history, [
+    { role: 'user', text: 'kept' },
+    { role: 'assistant', text: 'also kept' },
+  ]);
+});
+
+test('task history: the relay enforces the entry, per-text and total bounds', async () => {
+  // Entry cap: only the newest 20 survive.
+  const many = Array.from({ length: 30 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user',
+    text: `turn ${i}`,
+  }));
+  const capped = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'long conversation', history: many },
+  });
+  assert.equal(capped.status, 201);
+  assert.equal(capped.data.history.length, 20);
+  assert.equal(capped.data.history[0].text, 'turn 10', 'the oldest entries dropped first');
+  assert.equal(capped.data.history[19].text, 'turn 29');
+
+  // Per-text cap: a single text is truncated to 4000 chars.
+  const fat = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: {
+      instruction: 'fat history',
+      history: [{ role: 'user', text: 'x'.repeat(5000) }],
+    },
+  });
+  assert.equal(fat.data.history[0].text.length, 4000);
+
+  // Total cap: oldest entries drop until the total fits 32 000; the
+  // newest entry always survives.
+  const total = Array.from({ length: 20 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user',
+    text: `${i}:` + 'y'.repeat(3998), // exactly 4000 chars each
+  }));
+  const totalCapped = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'total cap', history: total },
+  });
+  const storedTotal = totalCapped.data.history.reduce((n, e) => n + e.text.length, 0);
+  assert.ok(storedTotal <= 32_000, `stored total ${storedTotal} within the cap`);
+  assert.equal(totalCapped.data.history.length, 8, 'eight 4000-char entries fit exactly');
+  assert.ok(totalCapped.data.history[7].text.startsWith('19:'), 'the newest entry survives');
+});

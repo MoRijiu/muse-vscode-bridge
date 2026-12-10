@@ -94,6 +94,12 @@ Click the Muse Bridge icon to open the panel:
   result lands as one final card of its own.
 - The panel refreshes itself; the refresh icon in the header forces an
   immediate update.
+- **The conversation is continuous** (extension ≥ 0.6.3): follow-up
+  messages carry the earlier turns with them, so "now change that
+  file" just works — Muse sees what you both said before. The
+  **新对话** button in the composer starts a fresh conversation:
+  messages sent afterwards no longer carry the earlier context (the
+  old tasks stay in the relay; nothing is deleted).
 
 ## 5. What Muse can do today
 
@@ -104,14 +110,27 @@ folder.
 Writes (extension ≥ 0.6.0) are **on by default**; the
 `museBridge.allowWrites` setting is the opt-out (set it to `false`
 and write calls fail with `writes_disabled`). With writes open, Muse
-can propose `write_file`, `edit_file` and `delete_file`. Propose is
-the operative word: every change first opens a diff in your VS Code,
-and nothing is written unless you click **批准写入** in the
-confirmation dialog (deletes show the path and size instead of a
-diff). Rejecting — or ignoring the dialog for five minutes — writes
-nothing. Writes stay inside the workspace, are text-only, capped at
-512 KB, and never touch `.git`. Running commands is still not
-possible; that phase arrives later behind a command allowlist.
+can propose `write_file`, `edit_file` and `delete_file`. How a
+proposed change lands is your `museBridge.writeApproval` setting —
+the selector in the composer footer, or Settings (extension ≥ 0.6.3):
+
+- **批准写入 / Ask before writing** (default): every change first
+  appears as a confirmation card with a rendered diff right inside
+  the panel — never a native popup — and nothing is written unless
+  you click **批准** on the card. Rejecting, or leaving the card
+  undecided for five minutes, writes nothing. Deletes show the path,
+  the size, and the removed content as an all-deletions diff.
+- **自动写入 / Auto-write**: changes apply immediately, with no
+  card. Every applied write is recorded in the panel's **变更**
+  (Changes) entry with its +/− stats, and expanding it shows the
+  same diff viewer, so you can review exactly what changed after
+  the fact.
+
+In both modes, writes stay inside the workspace, are text-only,
+capped at 512 KB, never touch `.git`, and a file with unsaved editor
+changes is refused rather than overwritten. Running commands is
+still not possible; that phase arrives later behind a command
+allowlist.
 
 ## 6. Admin console
 
@@ -219,6 +238,10 @@ SecretStorage 里的身份、从头配对（relay 侧的设备记录由所有者
   轮换的状态文案、已用时间；是分段流、不是逐字流）；任务完成时
   流式卡片原样保留，最终结果单独再成一张卡；
 - 面板自动刷新，顶栏刷新按钮可立即拉一次。
+- **对话是连续的**（插件 ≥ 0.6.3）：后续消息会带上前面的轮次，
+  「把那个文件再改一下」就能直接接上——Muse 看得到你们之前
+  说过什么。输入区里的**新对话**按钮开启一段新对话：之后发送的
+  消息不再携带之前的上下文（旧任务仍留在中继里，不会删除）。
 
 ## 5. 目前能干什么
 
@@ -227,12 +250,21 @@ SecretStorage 里的身份、从头配对（relay 侧的设备记录由所有者
 
 写文件（插件 ≥ 0.6.0）**默认开启**；`museBridge.allowWrites` 是
 关掉它的开关（设为 `false` 后写调用以 `writes_disabled` 失败）。
-开启时 Muse 可以提出 `write_file`、`edit_file`、`delete_file`，
-但“提出”是关键词：每处改动都先在你的 VS Code 里打开 diff，只有
-你点 **批准写入** 才落盘（删除改为弹窗列出路径和大小）。拒绝、
-或放着弹窗五分钟不管，就什么都不写。写入只许在工作区内、只许
-文本文件、上限 512 KB、永不碰 `.git`。跑命令还不行，那个阶段
-之后会带着命令白名单再上线。
+开启时 Muse 可以提出 `write_file`、`edit_file`、`delete_file`。
+改动怎么落盘由你的 `museBridge.writeApproval` 设置决定——输入区
+底部的选择器，或设置里改（插件 ≥ 0.6.3）：
+
+- **批准写入**（默认）：每处改动先在面板里出现一张带完整 diff 的
+  确认卡片——不是系统弹窗——你点卡片上的**批准**才落盘。拒绝、
+  或放着卡片五分钟不管，就什么都不写。删除会显示路径、大小，
+  并把被删内容渲染成全删除的 diff。
+- **自动写入**：改动立即落盘，不出卡片。每次已应用的写入都会记
+  进面板的**变更**条目，带 +/− 行数统计，展开就是同一个 diff
+  查看器，事后可以逐行核对改了什么。
+
+两种模式下，写入都只许在工作区内、只许文本文件、上限 512 KB、
+永不碰 `.git`，且有未保存改动的文件会被拒绝而不是覆盖。跑命令
+还不行，那个阶段之后会带着命令白名单再上线。
 
 ## 6. 管理网页
 

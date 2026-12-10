@@ -334,3 +334,78 @@ test('concurrent claims: exactly one wins, the other conflicts', async () => {
   assert.ok(fetched.data.claimed_at);
   await relay.close();
 });
+
+test('task history survives a relay restart on the same DB file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-history-'));
+  const dbFile = join(dir, 'relay.db');
+  const history = [
+    { role: 'user', text: 'before the restart' },
+    { role: 'assistant', text: 'still here after it' },
+  ];
+
+  let deviceKey;
+  let taskId;
+  {
+    const { relay, base } = await startRelay({ dbFile });
+    const created = await api(base, 'POST', '/v1/devices', {
+      token: ADMIN,
+      body: { label: 'history laptop' },
+    });
+    assert.equal(created.status, 201);
+    deviceKey = created.data.device_key;
+
+    const task = await api(base, 'POST', '/v1/tasks', {
+      token: deviceKey,
+      body: { instruction: 'continue this', history },
+    });
+    assert.equal(task.status, 201);
+    assert.deepEqual(task.data.history, history);
+    taskId = task.data.id;
+    await relay.close();
+  }
+
+  {
+    const { relay, base } = await startRelay({ dbFile });
+    const fetched = await api(base, 'GET', `/v1/tasks/${taskId}`, { token: deviceKey });
+    assert.equal(fetched.status, 200);
+    assert.deepEqual(fetched.data.history, history, 'the stored history round-trips the restart');
+    const inbox = await api(base, 'GET', '/v1/inbox', { token: MUSE });
+    assert.deepEqual(inbox.data.tasks[0].history, history);
+    await relay.close();
+  }
+});
+
+test('a pre-history database gains the column in place and reports empty histories', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-pre-history-'));
+  const dbFile = join(dir, 'relay.db');
+  // Build a tasks table in the pre-0.6.3 shape (no history column).
+  const db = new DatabaseSync(dbFile);
+  db.exec(`
+    CREATE TABLE devices (
+      id TEXT PRIMARY KEY, label TEXT NOT NULL, key_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL, last_seen_at TEXT, revoked INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active'
+    );
+    CREATE TABLE tasks (
+      id TEXT PRIMARY KEY, device_id TEXT NOT NULL, instruction TEXT NOT NULL,
+      context TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, claimed_at TEXT,
+      progress TEXT NOT NULL DEFAULT '', progress_chunks TEXT, result TEXT,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  const plainKey = 'mvb_pre-history-key';
+  db.prepare(
+    'INSERT INTO devices (id, label, key_hash, created_at) VALUES (?, ?, ?, ?)',
+  ).run('dev_oldtimer001', 'old timer', hashKey(plainKey), '2026-01-01T00:00:00.000Z');
+  db.prepare(
+    `INSERT INTO tasks (id, device_id, instruction, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run('task_oldtimer1', 'dev_oldtimer001', 'from before history', 'queued', '2026-01-01T00:01:00.000Z', '2026-01-01T00:01:00.000Z');
+  db.close();
+
+  const { relay, base } = await startRelay({ dbFile });
+  const fetched = await api(base, 'GET', '/v1/tasks/task_oldtimer1', { token: plainKey });
+  assert.equal(fetched.status, 200);
+  assert.deepEqual(fetched.data.history, [], 'old rows report an empty history, never an error');
+  await relay.close();
+});
