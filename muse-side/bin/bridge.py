@@ -8,6 +8,10 @@ and the hook script can consume it mechanically.
 Configuration (environment only — never files, never arguments):
   BRIDGE_RELAY_URL    base URL of the relay, e.g. https://bridge.example.com
   BRIDGE_MUSE_TOKEN   the Muse-side token issued for this relay
+  BRIDGE_RELAY_IP     optional: dial this IP instead of resolving the relay
+                      host (e.g. a Tailscale/private address). TLS SNI, the
+                      Host header and certificate verification still use the
+                      URL hostname — verification is never weakened.
 
 Subcommands:
   devices                                   GET  /v1/devices
@@ -23,8 +27,11 @@ exit code is non-zero (2 = usage/config, 1 = relay/transport failure).
 The token is never printed anywhere.
 """
 
+import http.client
+import ipaddress
 import json
 import os
+import socket
 import sys
 import urllib.error
 import urllib.parse
@@ -48,6 +55,87 @@ def config():
     return base, token
 
 
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection that dials a pinned IP but keeps the URL hostname
+    in the Host header."""
+
+    def __init__(self, *args, _pin_ip=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pin_ip = _pin_ip
+
+    def connect(self):
+        self.sock = socket.create_connection(
+            (self._pin_ip, self.port), self.timeout, self.source_address
+        )
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS variant: dials the pinned IP, but TLS SNI and certificate
+    verification still use the URL hostname (self.host)."""
+
+    def __init__(self, *args, _pin_ip=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pin_ip = _pin_ip
+
+    def connect(self):
+        self.sock = socket.create_connection(
+            (self._pin_ip, self.port), self.timeout, self.source_address
+        )
+        if self._tunnel_host:
+            self._tunnel()
+        if self._context:
+            self.sock = self._context.wrap_socket(
+                self.sock, server_hostname=self.host
+            )
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, pin_ip):
+        super().__init__()
+        self._pin_ip = pin_ip
+
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req, _pin_ip=self._pin_ip)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pin_ip):
+        super().__init__()
+        self._pin_ip = pin_ip
+
+    def https_open(self, req):
+        # The handler's SSL context already carries hostname checking;
+        # _PinnedHTTPSConnection verifies against the URL hostname.
+        return self.do_open(
+            _PinnedHTTPSConnection,
+            req,
+            context=self._context,
+            _pin_ip=self._pin_ip,
+        )
+
+
+def _opener_for(base):
+    """Build an opener honouring BRIDGE_RELAY_IP, or None for the default."""
+    pin = os.environ.get("BRIDGE_RELAY_IP", "").strip()
+    if not pin:
+        return None
+    try:
+        ipaddress.ip_address(pin)
+    except ValueError:
+        fail("BRIDGE_RELAY_IP is not a valid IP address", code=2)
+    scheme = urllib.parse.urlparse(base).scheme
+    # Pinned mode is a direct connection by definition: disable proxies,
+    # otherwise a proxy from the environment would be dialled instead.
+    no_proxy = urllib.request.ProxyHandler({})
+    if scheme == "https":
+        return urllib.request.build_opener(no_proxy, _PinnedHTTPSHandler(pin))
+    if scheme == "http":
+        return urllib.request.build_opener(no_proxy, _PinnedHTTPHandler(pin))
+    fail("BRIDGE_RELAY_URL must start with http:// or https://", code=2)
+
+
 def request(method, path, body=None, timeout=DEFAULT_TIMEOUT_S):
     base, token = config()
     data = None
@@ -60,8 +148,10 @@ def request(method, path, body=None, timeout=DEFAULT_TIMEOUT_S):
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    opener = _opener_for(base)
+    open_fn = opener.open if opener is not None else urllib.request.urlopen
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_fn(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", "replace")

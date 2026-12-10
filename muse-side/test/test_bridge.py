@@ -77,13 +77,15 @@ class BridgeCliTest(unittest.TestCase):
     def setUp(self):
         REQUESTS.clear()
 
-    def run_cli(self, *args, token=TOKEN):
+    def run_cli(self, *args, token=TOKEN, extra_env=None):
         env = dict(os.environ)
         env["BRIDGE_RELAY_URL"] = f"http://127.0.0.1:{self.port}"
         if token is None:
             env.pop("BRIDGE_MUSE_TOKEN", None)
         else:
             env["BRIDGE_MUSE_TOKEN"] = token
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run([sys.executable, BRIDGE_PY, *args],
                               capture_output=True, text=True, env=env, timeout=30)
 
@@ -172,6 +174,30 @@ class BridgeCliTest(unittest.TestCase):
 
     def test_missing_config_is_usage_error(self):
         r = self.run_cli("inbox", token=None)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("error", json.loads(r.stderr))
+        self.assertEqual(REQUESTS, [])
+
+    def test_relay_ip_pin_reaches_stub_via_unresolvable_host(self):
+        # The URL host does not resolve; only the pinned IP can reach the stub.
+        r = self.run_cli(
+            "devices",
+            extra_env={
+                "BRIDGE_RELAY_URL": f"http://relay.invalid:{self.port}",
+                "BRIDGE_RELAY_IP": "127.0.0.1",
+            },
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        payload = json.loads(r.stdout)
+        self.assertEqual(payload["devices"][0]["device_id"], "dev_1")
+        method, path, _auth, _ua, _body = self.last_request()
+        self.assertEqual((method, path), ("GET", "/v1/devices"))
+
+    def test_relay_ip_invalid_is_usage_error(self):
+        r = self.run_cli(
+            "devices",
+            extra_env={"BRIDGE_RELAY_IP": "not-an-ip"},
+        )
         self.assertEqual(r.returncode, 2)
         self.assertIn("error", json.loads(r.stderr))
         self.assertEqual(REQUESTS, [])
