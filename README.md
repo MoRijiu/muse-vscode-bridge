@@ -55,6 +55,25 @@ muse-side/   Muse-side assets: hook script template + connector docs/templates
 docs/        Design documents
 ```
 
+## Acknowledgements
+
+This project stands on the shoulders of prior work. We study these
+projects as design references (details and what we borrow from each:
+[docs/REFERENCES.md](docs/REFERENCES.md)) and thank their authors:
+
+- **[juehang/vscode-mcp-server](https://github.com/juehang/vscode-mcp-server)** by Juehang Qin — the original VS Code extension as an MCP server; our tool taxonomy and agent workflow guidance start here.
+- **[Serena](https://github.com/oraios/serena)** by Oraios AI — symbol-level, agent-first tool design backed by LSP; the model for our later semantic tools.
+- **[VSCodium MCP Server](https://socket.dev/openvsx/package/romixo.vscodium-mcp-server)** — the 88-tool fork of juehang's server; its read-only annotations and tool risk grading inform our permission modes.
+- **[MCP Server for VS Code](https://marketplace.visualstudio.com/items?itemName=nabheet.vscode-ide-mcp)**, **[GG MCP for VSCode](https://marketplace.visualstudio.com/items?itemName=bugstan.gg-mcp-for-vscode)**, **[VSC as MCP](https://marketplace.visualstudio.com/items?itemName=CodingWithCalvin.VSC-MCPServer)** and **[VS Code IDE MCP Bridge](https://marketplace.visualstudio.com/items?itemName=RiccardoStatuto.vscode-ide-mcp-bridge)** — tool-inventory and architecture references for the extension side.
+- **[VSC AgentBridge](https://marketplace.visualstudio.com/items?itemName=agentbridge.vsc-agentbridge)** and **[FlowDev MCP](https://marketplace.visualstudio.com/items?itemName=successO.flowdevmcp)** — proof that the tunnel / cloud-relay pattern works end to end, and references for pairing UX and read-only vs build modes.
+- **[Model Context Protocol reference servers](https://github.com/modelcontextprotocol/servers)** and the official MCP SDKs — the protocol shape and boundary discipline (e.g. filesystem directory allowlisting) our relay and tools follow.
+- **[wechat-ilink-muse-bridge](https://github.com/gfydfhcf/wechat-ilink-muse-bridge)** by gfydfhcf — the production Muse hook pattern (poll, persist-before-commit, at-least-once delivery, warm-wait) that our task inbox copies.
+- **[Penpot](https://www.penpot.app/)** — its remote MCP integration with Muse is the working precedent for our connector side.
+
+No code from these projects is included in this repository at this time.
+If that ever changes, it will be under their respective licenses and
+credited in place.
+
 ## License
 
 MIT
@@ -74,3 +93,17 @@ Muse 住在云端：有长期记忆、有自己的电脑、能跑定时任务和
 设计细节见 [docs/DESIGN.md](docs/DESIGN.md)。当前处于设计 / MVP 阶段，先跑通只读三件套，再加写与执行。
 
 > 非官方社区项目，与 Meta 无隶属、背书关系。
+
+### 参考项目与鸣谢
+
+本项目的设计参考了以下开源/公开项目，并向其作者致谢（逐个项目的借鉴点见 [docs/REFERENCES.md](docs/REFERENCES.md)）：
+
+- [juehang/vscode-mcp-server](https://github.com/juehang/vscode-mcp-server)（Juehang Qin）— VS Code 插件做 MCP Server 的鼻祖，工具分类与 Agent 工作流的起点；
+- [Serena](https://github.com/oraios/serena)（Oraios AI）— 符号级、Agent 优先的工具设计；
+- [VSCodium MCP Server](https://socket.dev/openvsx/package/romixo.vscodium-mcp-server)、[MCP Server for VS Code](https://marketplace.visualstudio.com/items?itemName=nabheet.vscode-ide-mcp)、[GG MCP for VSCode](https://marketplace.visualstudio.com/items?itemName=bugstan.gg-mcp-for-vscode)、[VSC as MCP](https://marketplace.visualstudio.com/items?itemName=CodingWithCalvin.VSC-MCPServer)、[VS Code IDE MCP Bridge](https://marketplace.visualstudio.com/items?itemName=RiccardoStatuto.vscode-ide-mcp-bridge) — 插件侧的工具清单与架构参考；
+- [VSC AgentBridge](https://marketplace.visualstudio.com/items?itemName=agentbridge.vsc-agentbridge)、[FlowDev MCP](https://marketplace.visualstudio.com/items?itemName=successO.flowdevmcp) — 隧道/云中继模式的先行验证与配对体验参考；
+- [Model Context Protocol 官方参考实现](https://github.com/modelcontextprotocol/servers) 与官方 MCP SDK — 协议形态与边界纪律；
+- [wechat-ilink-muse-bridge](https://github.com/gfydfhcf/wechat-ilink-muse-bridge)（gfydfhcf）— Muse hook 的生产级模式（轮询、先落盘后确认、至少一次投递），我们的任务收件箱即源于此；
+- [Penpot](https://www.penpot.app/) — 其远程 MCP 与 Muse 的连接是本项目连接器侧的现成先例。
+
+目前本仓库未包含上述项目的任何代码；将来若有引入，将遵循其各自许可证并在引入处标注出处。
