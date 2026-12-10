@@ -1,0 +1,342 @@
+// Muse Bridge for VS Code — extension entry point.
+//
+// Connects this VS Code window to a muse-vscode-bridge relay the user
+// controls, answers read-only tool calls from their Muse (PROTOCOL.md),
+// and lets the user send tasks to Muse from the editor.
+//
+// The device key lives only in VS Code SecretStorage. It is never
+// written to settings, never logged, and never shown after entry.
+
+import * as vscode from 'vscode';
+import WebSocket from 'ws';
+import { dispatchTool } from './tools';
+import { resolveWorkspacePath } from './pathGuard';
+
+const DEVICE_KEY_SECRET = 'museBridge.deviceKey';
+const TASK_POLL_INTERVAL_MS = 5_000;
+const TASK_POLL_MAX_ROUNDS = 120; // ~10 minutes
+const SELECTION_CONTEXT_CAP = 4_000;
+
+interface BridgeConfig {
+  relayUrl: string;
+  deviceId: string;
+  mode: string;
+}
+
+type ConnState = 'not-configured' | 'connecting' | 'connected' | 'offline';
+
+let output: vscode.OutputChannel;
+let statusBar: vscode.StatusBarItem;
+let ws: WebSocket | undefined;
+let state: ConnState = 'offline';
+let manualDisconnect = false;
+let reconnectTimer: NodeJS.Timeout | undefined;
+let reconnectDelayMs = 1_000;
+let secrets: vscode.SecretStorage;
+
+function log(line: string): void {
+  output.appendLine(`[${new Date().toISOString()}] ${line}`);
+}
+
+function readConfig(): BridgeConfig {
+  const cfg = vscode.workspace.getConfiguration('museBridge');
+  return {
+    relayUrl: (cfg.get<string>('relayUrl') ?? '').trim().replace(/\/+$/, ''),
+    deviceId: (cfg.get<string>('deviceId') ?? '').trim(),
+    mode: cfg.get<string>('mode') ?? 'read-only',
+  };
+}
+
+async function getDeviceKey(): Promise<string | undefined> {
+  const key = await secrets.get(DEVICE_KEY_SECRET);
+  return key && key.trim() ? key : undefined;
+}
+
+function setStatus(next: ConnState, detail?: string): void {
+  state = next;
+  const labels: Record<ConnState, string> = {
+    'not-configured': '$(warning) Muse Bridge: not configured',
+    connecting: '$(sync~spin) Muse Bridge: connecting…',
+    connected: '$(plug) Muse Bridge: connected',
+    offline: '$(debug-disconnect) Muse Bridge: offline',
+  };
+  statusBar.text = labels[next];
+  statusBar.tooltip = detail ?? `Muse Bridge relay connection: ${next}`;
+  statusBar.show();
+}
+
+/** Short, content-light summary of tool args for the audit log. */
+function summarizeArgs(args: unknown): string {
+  try {
+    const s = JSON.stringify(args ?? {});
+    return s.length > 200 ? `${s.slice(0, 200)}…` : s;
+  } catch {
+    return '(unserialisable args)';
+  }
+}
+
+async function ensureConfigured(interactive: boolean): Promise<{ cfg: BridgeConfig; deviceKey: string } | undefined> {
+  let cfg = readConfig();
+  let deviceKey = await getDeviceKey();
+  if (cfg.relayUrl && cfg.deviceId && deviceKey) return { cfg, deviceKey };
+  if (!interactive) return undefined;
+
+  const settings = vscode.workspace.getConfiguration('museBridge');
+  if (!cfg.relayUrl) {
+    const url = await vscode.window.showInputBox({
+      title: 'Muse Bridge: relay URL',
+      prompt: 'Base URL of your muse-vscode-bridge relay, e.g. https://bridge.example.com',
+      validateInput: (v) => (/^https?:\/\/.+/.test(v.trim()) ? undefined : 'Enter an http(s) URL'),
+      ignoreFocusOut: true,
+    });
+    if (!url) return undefined;
+    await settings.update('relayUrl', url.trim().replace(/\/+$/, ''), vscode.ConfigurationTarget.Global);
+  }
+  if (!cfg.deviceId) {
+    const id = await vscode.window.showInputBox({
+      title: 'Muse Bridge: device id',
+      prompt: 'Device id issued by the relay when this device was created',
+      validateInput: (v) => (v.trim() ? undefined : 'Device id is required'),
+      ignoreFocusOut: true,
+    });
+    if (!id) return undefined;
+    await settings.update('deviceId', id.trim(), vscode.ConfigurationTarget.Global);
+  }
+  if (!deviceKey) {
+    const key = await vscode.window.showInputBox({
+      title: 'Muse Bridge: device key',
+      prompt: 'Device key shown once by the relay at device creation (stored in SecretStorage)',
+      password: true,
+      validateInput: (v) => (v.trim() ? undefined : 'Device key is required'),
+      ignoreFocusOut: true,
+    });
+    if (!key) return undefined;
+    await secrets.store(DEVICE_KEY_SECRET, key.trim());
+  }
+  cfg = readConfig();
+  deviceKey = await getDeviceKey();
+  if (!cfg.relayUrl || !cfg.deviceId || !deviceKey) return undefined;
+  return { cfg, deviceKey };
+}
+
+function wsUrlFor(relayUrl: string): string {
+  return `${relayUrl.replace(/^http/, 'ws')}/v1/device/connect`;
+}
+
+function scheduleReconnect(): void {
+  if (manualDisconnect || reconnectTimer) return;
+  const delay = reconnectDelayMs;
+  reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30_000);
+  log(`reconnecting in ${delay}ms`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    void connect();
+  }, delay);
+}
+
+async function connect(): Promise<void> {
+  manualDisconnect = false;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  const ensured = await ensureConfigured(false);
+  if (!ensured) {
+    setStatus('not-configured', 'Set museBridge.relayUrl / museBridge.deviceId and a device key first (run "Muse Bridge: Connect / Reconnect").');
+    return;
+  }
+  const { cfg, deviceKey } = ensured;
+  setStatus('connecting', `Connecting to ${cfg.relayUrl}`);
+  log(`connecting to relay ${cfg.relayUrl} as device ${cfg.deviceId} (mode: ${cfg.mode})`);
+  const socket = new WebSocket(wsUrlFor(cfg.relayUrl), {
+    headers: { Authorization: `Bearer ${deviceKey}` },
+  });
+  ws = socket;
+
+  socket.on('open', () => {
+    reconnectDelayMs = 1_000;
+    setStatus('connected', `Connected to ${cfg.relayUrl}`);
+    log('connected to relay');
+  });
+  socket.on('message', (data: WebSocket.RawData) => {
+    void handleMessage(socket, data.toString());
+  });
+  socket.on('error', (err: Error) => {
+    log(`websocket error: ${err.message}`);
+  });
+  socket.on('close', (code: number) => {
+    if (ws === socket) ws = undefined;
+    log(`disconnected from relay (code ${code})`);
+    if (!manualDisconnect) {
+      setStatus('offline', 'Disconnected; will retry automatically');
+      scheduleReconnect();
+    } else {
+      setStatus('offline', 'Disconnected manually');
+    }
+  });
+}
+
+async function handleMessage(socket: WebSocket, raw: string): Promise<void> {
+  let msg: Record<string, unknown>;
+  try {
+    msg = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    log('received non-JSON message from relay; ignored');
+    return;
+  }
+  if (msg.type === 'hello') {
+    log(`relay hello (device ${String(msg.device_id)})`);
+    return;
+  }
+  if (msg.type === 'ping') {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'pong' }));
+    return;
+  }
+  if (msg.type === 'tool_call') {
+    const callId = String(msg.call_id ?? '');
+    const tool = String(msg.tool ?? '');
+    const args = (msg.args ?? {}) as Record<string, unknown>;
+    log(`tool_call ${tool} call_id=${callId} args=${summarizeArgs(args)}`);
+    try {
+      const result = await dispatchTool(tool, args);
+      log(`tool_result ${tool} call_id=${callId} ok`);
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'tool_result', call_id: callId, ok: true, result }));
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log(`tool_result ${tool} call_id=${callId} error: ${message}`);
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'tool_result', call_id: callId, ok: false, error: message }));
+      }
+    }
+    return;
+  }
+  log(`received unknown message type: ${String(msg.type)}`);
+}
+
+function disconnect(): void {
+  manualDisconnect = true;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  if (ws) {
+    ws.close();
+    ws = undefined;
+  }
+  setStatus('offline', 'Disconnected manually');
+  log('disconnected manually');
+}
+
+async function sendTask(): Promise<void> {
+  const ensured = await ensureConfigured(true);
+  if (!ensured) {
+    setStatus('not-configured');
+    return;
+  }
+  const { cfg, deviceKey } = ensured;
+  const instruction = await vscode.window.showInputBox({
+    title: 'Send task to Muse',
+    prompt: 'What should Muse do in this workspace?',
+    validateInput: (v) => (v.trim() ? undefined : 'Instruction is required'),
+    ignoreFocusOut: true,
+  });
+  if (!instruction) return;
+
+  const context: Record<string, unknown> = {};
+  const editor = vscode.window.activeTextEditor;
+  if (editor && editor.document.uri.scheme === 'file') {
+    const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    try {
+      context.active_file = resolveWorkspacePath(roots, editor.document.uri.fsPath).relativePath;
+    } catch {
+      context.active_file = editor.document.uri.fsPath;
+    }
+    if (!editor.selection.isEmpty) {
+      context.selection = editor.document.getText(editor.selection).slice(0, SELECTION_CONTEXT_CAP);
+    }
+  }
+
+  const headers = { Authorization: `Bearer ${deviceKey}`, 'content-type': 'application/json' };
+  let taskId: string;
+  try {
+    const res = await fetch(`${cfg.relayUrl}/v1/tasks`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ instruction, context }),
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      void vscode.window.showErrorMessage(`Muse Bridge: relay rejected the task (${res.status}: ${String(body.error ?? 'unknown error')})`);
+      log(`task submit failed: ${res.status} ${String(body.error ?? '')}`);
+      return;
+    }
+    taskId = String(body.id);
+  } catch (err) {
+    void vscode.window.showErrorMessage(`Muse Bridge: could not reach the relay (${err instanceof Error ? err.message : String(err)})`);
+    return;
+  }
+  log(`task submitted: ${taskId}`);
+  void vscode.window.showInformationMessage('Muse Bridge: task sent to Muse — waiting for the result…');
+
+  for (let round = 0; round < TASK_POLL_MAX_ROUNDS; round++) {
+    await new Promise((r) => setTimeout(r, TASK_POLL_INTERVAL_MS));
+    let task: Record<string, unknown>;
+    try {
+      const res = await fetch(`${cfg.relayUrl}/v1/tasks/${encodeURIComponent(taskId)}`, { headers });
+      if (!res.ok) continue;
+      task = (await res.json()) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const status = String(task.status ?? '');
+    if (status === 'done' || status === 'failed') {
+      const result = (task.result ?? {}) as Record<string, unknown>;
+      const summary = String(result.summary ?? '');
+      log(`task ${taskId} ${status}: ${summary}`);
+      if (status === 'done') {
+        void vscode.window.showInformationMessage(`Muse finished your task: ${summary}`);
+      } else {
+        void vscode.window.showWarningMessage(`Muse could not finish your task: ${summary}`);
+      }
+      return;
+    }
+  }
+  log(`task ${taskId}: still pending after polling window`);
+  void vscode.window.showWarningMessage('Muse Bridge: task is still pending — check the Muse Bridge log later for its result.');
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  output = vscode.window.createOutputChannel('Muse Bridge');
+  secrets = context.secrets;
+  statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
+  statusBar.command = 'museBridge.connect';
+  context.subscriptions.push(output, statusBar);
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('museBridge.sendTask', () => void sendTask()),
+    vscode.commands.registerCommand('museBridge.connect', async () => {
+      const ensured = await ensureConfigured(true);
+      if (ensured) void connect();
+      else setStatus('not-configured');
+    }),
+    vscode.commands.registerCommand('museBridge.disconnect', () => disconnect()),
+    vscode.commands.registerCommand('museBridge.showLog', () => output.show()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('museBridge.relayUrl') || e.affectsConfiguration('museBridge.deviceId')) {
+        disconnect();
+        void connect();
+      }
+    }),
+  );
+
+  const cfg = readConfig();
+  log(`Muse Bridge activated (mode: ${cfg.mode}; MVP is read-only)`);
+  void (async () => {
+    const key = await getDeviceKey();
+    if (cfg.relayUrl && cfg.deviceId && key) void connect();
+    else setStatus('not-configured');
+  })();
+}
+
+export function deactivate(): void {
+  disconnect();
+}
