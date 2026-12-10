@@ -157,11 +157,14 @@ test('progress persists across restart and the total cap is enforced', async () 
     const claim = await api(base, 'POST', `/v1/tasks/${taskId}/claim`, { token: MUSE });
     assert.equal(claim.status, 200);
 
-    // 25 chunks x 8000 chars = exactly the 200k total cap.
+    // Land exactly on the 200k total cap: the first chunk is 8000
+    // chars; each later chunk is 7998 chars plus the 2-char "\n\n"
+    // paragraph separator the relay inserts at the join. The cap
+    // applies to the final stored text, separators included.
     for (let i = 0; i < 25; i++) {
       const chunk = await api(base, 'POST', `/v1/tasks/${taskId}/progress`, {
         token: MUSE,
-        body: { text: 'x'.repeat(8000) },
+        body: { text: 'x'.repeat(i === 0 ? 8000 : 7998) },
       });
       assert.equal(chunk.status, 200);
     }

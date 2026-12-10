@@ -201,19 +201,36 @@ export class Store {
       );
   }
 
-  // Append one progress chunk to a claimed task. A single UPDATE with
-  // the status and total-size guards in its WHERE clause, so the append
-  // is atomic: it either lands completely or not at all. Returns the
-  // updated task, or null when the guard rejected the write (task not
-  // claimed any more, or the total progress cap would be exceeded) —
-  // the caller re-reads the task to tell the two apart.
+  // Append one progress chunk to a claimed task. Chunks are sections:
+  // when the task already has progress, the junction is normalised to
+  // exactly one paragraph break ("\n\n") — trailing newlines of the
+  // stored text and leading newlines of the chunk are trimmed first,
+  // so sections never run together into a wall of text and never gain
+  // doubled blank lines. A chunk that is only newlines is a no-op and
+  // returns the task unchanged. The total-size guard applies to the
+  // final stored text. Returns the updated task, or null when the
+  // guard rejected the write (task not claimed any more, or the total
+  // progress cap would be exceeded) — the caller re-reads the task to
+  // tell the two apart. The read and the write are both synchronous
+  // (node:sqlite), so no other request can interleave between them.
   appendProgress(id, chunk, maxTotalChars) {
+    const task = this.getTask(id);
+    if (!task || task.status !== 'claimed') return null;
+    let next;
+    if (!task.progress) {
+      next = chunk;
+    } else {
+      const tail = chunk.replace(/^[\r\n]+/, '');
+      if (tail === '') return task;
+      const head = task.progress.replace(/[\r\n]+$/, '');
+      next = head === '' ? tail : `${head}\n\n${tail}`;
+    }
     const { changes } = this.db
       .prepare(
-        `UPDATE tasks SET progress = progress || ?, updated_at = ?
-         WHERE id = ? AND status = 'claimed' AND length(progress) + ? <= ?`,
+        `UPDATE tasks SET progress = ?, updated_at = ?
+         WHERE id = ? AND status = 'claimed' AND length(?) <= ?`,
       )
-      .run(chunk, new Date().toISOString(), id, chunk.length, maxTotalChars);
+      .run(next, new Date().toISOString(), id, next, maxTotalChars);
     return changes > 0 ? this.getTask(id) : null;
   }
 

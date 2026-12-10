@@ -47,9 +47,11 @@ endpoint keeps its existing auth.
   appends the chunk to the task's accumulated `progress` text and
   returns the task. Only while the task is `claimed`; `409` otherwise.
   A chunk must be a non-empty string of at most 8000 characters, and
-  the accumulated total is capped at 200 000 characters — violations
+  the accumulated total is capped at 200 000 characters (counted on
+  the final stored text, paragraph separators included) — violations
   are `400` (`invalid_body` for a bad chunk, `progress_limit` when the
-  total cap would be exceeded). See "Chunked progress" below.
+  total cap would be exceeded). Chunks are joined with exactly one
+  paragraph break — see "Chunked progress" below.
 - `POST /v1/tasks/:id/result` (Muse token)
   `{ "status": "done" | "failed", "summary": "…" }` → final state.
 - `GET /v1/tasks/:id` (device key of the owning device, or Muse token)
@@ -86,6 +88,14 @@ agent:
 - Claim first — progress is only accepted while `claimed`.
 - Post per finished section (a paragraph or a list), not per line;
   each chunk is capped at 8000 characters anyway.
+- Paragraph joins: the relay stores the first chunk as-is; every
+  later chunk is joined with exactly one paragraph break (`"\n\n"`).
+  Trailing newlines of the accumulated text and leading newlines of
+  the incoming chunk are trimmed before joining, so sections never
+  run together into a wall of text and never gain doubled blank
+  lines — agents should send plain sections and let the relay own
+  the separator. A chunk consisting only of newlines is accepted as
+  a no-op.
 - Progress is a draft the user watches, not the deliverable: finish
   with `POST /v1/tasks/:id/result` exactly as before. The accumulated
   progress stays on the task afterwards for reference.

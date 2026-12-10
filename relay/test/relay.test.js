@@ -269,35 +269,38 @@ test('task progress: chunked appends stream while claimed, guarded otherwise', a
   });
   assert.equal(oversize.status, 400);
 
-  // Chunks accumulate in order.
+  // Chunks accumulate in order, joined by exactly one paragraph break
+  // ("\n\n") — agents send one chunk per section without trailing
+  // newlines, and verbatim concatenation would run the sections
+  // together into a wall of text.
   const first = await api('POST', `/v1/tasks/${taskId}/progress`, {
     token: MUSE,
-    body: { text: 'Section one. ' },
+    body: { text: 'Section one.' },
   });
   assert.equal(first.status, 200);
-  assert.equal(first.data.progress, 'Section one. ');
+  assert.equal(first.data.progress, 'Section one.');
   const second = await api('POST', `/v1/tasks/${taskId}/progress`, {
     token: MUSE,
     body: { text: 'Section two.' },
   });
   assert.equal(second.status, 200);
-  assert.equal(second.data.progress, 'Section one. Section two.');
+  assert.equal(second.data.progress, 'Section one.\n\nSection two.');
 
   // The accumulated text is visible in every task view: single GET for
   // both the owning device and Muse, and both list scopes.
   const byDevice = await api('GET', `/v1/tasks/${taskId}`, { token: deviceKey });
-  assert.equal(byDevice.data.progress, 'Section one. Section two.');
+  assert.equal(byDevice.data.progress, 'Section one.\n\nSection two.');
   const byMuse = await api('GET', `/v1/tasks/${taskId}`, { token: MUSE });
-  assert.equal(byMuse.data.progress, 'Section one. Section two.');
+  assert.equal(byMuse.data.progress, 'Section one.\n\nSection two.');
   const adminList = await api('GET', '/v1/tasks', { token: ADMIN });
   assert.equal(
     adminList.data.tasks.find((t) => t.id === taskId).progress,
-    'Section one. Section two.',
+    'Section one.\n\nSection two.',
   );
   const deviceList = await api('GET', '/v1/tasks', { token: deviceKey });
   assert.equal(
     deviceList.data.tasks.find((t) => t.id === taskId).progress,
-    'Section one. Section two.',
+    'Section one.\n\nSection two.',
   );
 
   // Unknown task: 404.
@@ -314,12 +317,46 @@ test('task progress: chunked appends stream while claimed, guarded otherwise', a
     body: { status: 'done', summary: 'streamed and done' },
   });
   assert.equal(result.status, 200);
-  assert.equal(result.data.progress, 'Section one. Section two.');
+  assert.equal(result.data.progress, 'Section one.\n\nSection two.');
   const tooLate = await api('POST', `/v1/tasks/${taskId}/progress`, {
     token: MUSE,
     body: { text: 'too late' },
   });
   assert.equal(tooLate.status, 409);
+});
+
+test('task progress: chunk joins normalise to exactly one paragraph break', async () => {
+  const created = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'stream with messy newlines' },
+  });
+  const taskId = created.data.id;
+  const claim = await api('POST', `/v1/tasks/${taskId}/claim`, { token: MUSE });
+  assert.equal(claim.status, 200);
+
+  const post = (text) =>
+    api('POST', `/v1/tasks/${taskId}/progress`, { token: MUSE, body: { text } });
+
+  // The first chunk is stored as-is, trailing newlines included.
+  const first = await post('Alpha\n\n');
+  assert.equal(first.status, 200);
+  assert.equal(first.data.progress, 'Alpha\n\n');
+
+  // A chunk that brings its own leading newline does not double the
+  // blank line at the junction.
+  const second = await post('\nBeta');
+  assert.equal(second.status, 200);
+  assert.equal(second.data.progress, 'Alpha\n\nBeta');
+
+  // A chunk of only newlines is a no-op success.
+  const noop = await post('\n\n\n');
+  assert.equal(noop.status, 200);
+  assert.equal(noop.data.progress, 'Alpha\n\nBeta');
+
+  // And a plain chunk still gets exactly one paragraph break.
+  const third = await post('Gamma');
+  assert.equal(third.status, 200);
+  assert.equal(third.data.progress, 'Alpha\n\nBeta\n\nGamma');
 });
 
 test('revoked device can no longer connect or submit', async () => {

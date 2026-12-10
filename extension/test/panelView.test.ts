@@ -138,6 +138,35 @@ test('parseMarkdownLite parses headings, lists, code fences and paragraphs', () 
   if (blocks[5].kind === 'heading') assert.equal(blocks[5].level, 2);
 });
 
+test('parseMarkdownLite keeps sections as separate paragraphs and soft breaks intact', () => {
+  // Regression: streamed sections used to reach the panel concatenated
+  // with no breaks at all. With the relay joining chunks on "\n\n",
+  // a two-section text must parse into two paragraph blocks…
+  const sections = parseMarkdownLite('First section.\n\nSecond section.');
+  assert.equal(sections.length, 2);
+  assert.deepEqual(sections[0], {
+    kind: 'paragraph',
+    spans: [{ kind: 'text', text: 'First section.' }],
+  });
+  assert.deepEqual(sections[1], {
+    kind: 'paragraph',
+    spans: [{ kind: 'text', text: 'Second section.' }],
+  });
+
+  // …and a single "\n" inside a paragraph must survive parsing as a
+  // soft line break in the span text (the renderers show it because
+  // both the final answer and the streaming text use pre-wrap).
+  const soft = parseMarkdownLite('line one\nline two');
+  assert.equal(soft.length, 1);
+  assert.equal(soft[0].kind, 'paragraph');
+  if (soft[0].kind === 'paragraph') {
+    assert.equal(soft[0].spans.map((s) => s.text).join(''), 'line one\nline two');
+  }
+  const html = buildPanelHtml('NONCE123', "'self' https://example.invalid");
+  assert.match(html, /\.answer p \{[^}]*white-space: pre-wrap/);
+  assert.match(html, /\.stream-text \{[^}]*white-space: pre-wrap/);
+});
+
 test('parseMarkdownLite tolerates empty input and unclosed fences', () => {
   assert.deepEqual(parseMarkdownLite(''), []);
   assert.deepEqual(parseMarkdownLite('\n\n'), []);
