@@ -34,6 +34,10 @@ Configuration comes from the environment only:
 
 - `BRIDGE_RELAY_URL` — base URL of the relay, e.g. `https://bridge.example.com`
 - `BRIDGE_MUSE_TOKEN` — the Muse-side token for that relay
+- `BRIDGE_RELAY_IP` — optional: dial this IP instead of resolving the relay
+  host (private-network / Tailscale setups). TLS SNI, the Host header and
+  certificate verification still use the URL hostname, and proxies are
+  bypassed in this mode — verification is never weakened.
 
 ### `hook/bridge-watch.sh` — task inbox watcher
 
