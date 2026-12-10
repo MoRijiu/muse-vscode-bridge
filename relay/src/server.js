@@ -43,8 +43,19 @@ function publicDevice(d, online) {
     created_at: d.createdAt,
     last_seen_at: d.lastSeenAt,
     revoked: d.revoked,
+    // Combined lifecycle for display: revocation (terminal, via DELETE)
+    // wins over the approval axis — a device is 'revoked', 'pending'
+    // (self-registered, awaiting owner approval) or 'active'.
+    status: d.revoked ? 'revoked' : d.status || 'active',
   };
 }
+
+// Client-generated device ids: 'dev_' plus at least 12 URL-safe chars.
+// Key hashes are hex SHA-256 digests — the relay never sees raw device
+// keys in the self-registration flow either.
+const DEVICE_ID_RE = /^dev_[A-Za-z0-9_-]{12,}$/;
+const KEY_HASH_RE = /^[0-9a-f]{64}$/;
+const MAX_LABEL_CHARS = 200;
 
 export function createRelay(config = {}) {
   const adminToken = config.adminToken || '';
@@ -144,7 +155,9 @@ export function createRelay(config = {}) {
       return sendJson(res, 400, { error: 'invalid_body' });
     }
     const device = store.getDevice(device_id);
-    if (!device || device.revoked) return sendJson(res, 404, { error: 'not_found' });
+    if (!device || device.revoked || (device.status && device.status !== 'active')) {
+      return sendJson(res, 404, { error: 'not_found' });
+    }
     const callId = typeof body.call_id === 'string' && body.call_id ? body.call_id : newId('call');
     const cached = callCache.get(callId);
     if (cached) return sendJson(res, 200, cached.outcome);
@@ -222,9 +235,71 @@ export function createRelay(config = {}) {
         createdAt: new Date().toISOString(),
         lastSeenAt: null,
         revoked: false,
+        status: 'active',
       };
       store.addDevice(device);
       return sendJson(res, 201, { device_id: device.id, device_key: key, label });
+    }
+
+    // Device self-registration (public by design — see PROTOCOL.md):
+    // the extension generates its own device id and key, and sends only
+    // the key's SHA-256 hash. The device starts 'pending': it can learn
+    // its own status (GET /v1/devices/me) but cannot submit tasks or
+    // open the tool channel until the owner approves it.
+    if (method === 'POST' && path === '/v1/devices/register') {
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid_body' });
+      }
+      const deviceId = body.device_id;
+      const keyHash = body.key_hash;
+      const label =
+        typeof body.label === 'string' && body.label.trim()
+          ? body.label.trim().slice(0, MAX_LABEL_CHARS)
+          : 'unnamed device';
+      if (typeof deviceId !== 'string' || !DEVICE_ID_RE.test(deviceId)) {
+        return sendJson(res, 400, { error: 'invalid_device_id' });
+      }
+      if (typeof keyHash !== 'string' || !KEY_HASH_RE.test(keyHash)) {
+        return sendJson(res, 400, { error: 'invalid_key_hash' });
+      }
+      if (store.getDevice(deviceId)) return sendJson(res, 409, { error: 'device_exists' });
+      if (store.listDevices().some((d) => d.keyHash === keyHash)) {
+        return sendJson(res, 409, { error: 'key_hash_exists' });
+      }
+      const device = {
+        id: deviceId,
+        label,
+        keyHash,
+        createdAt: new Date().toISOString(),
+        lastSeenAt: null,
+        revoked: false,
+        status: 'pending',
+      };
+      store.addDevice(device);
+      return sendJson(res, 201, { device_id: device.id, label, status: 'pending' });
+    }
+
+    // A device asking about itself (any non-revoked status — this is
+    // how a pending extension learns it has been approved). Possession
+    // of the key is the credential; the response is the public view.
+    if (method === 'GET' && path === '/v1/devices/me') {
+      const device = authDevice(req);
+      if (!device) return sendJson(res, 401, { error: 'unauthorized' });
+      return sendJson(res, 200, publicDevice(device, connections.has(device.id)));
+    }
+
+    const approveMatch = path.match(/^\/v1\/devices\/([^/]+)\/approve$/);
+    if (method === 'POST' && approveMatch) {
+      if (!authAdmin(req)) return sendJson(res, 403, { error: 'forbidden' });
+      const id = decodeURIComponent(approveMatch[1]);
+      const device = store.getDevice(id);
+      if (!device) return sendJson(res, 404, { error: 'not_found' });
+      if (device.revoked) return sendJson(res, 409, { error: 'conflict' });
+      store.setDeviceStatus(id, 'active');
+      return sendJson(res, 200, publicDevice(store.getDevice(id), connections.has(id)));
     }
 
     if (method === 'GET' && path === '/v1/devices') {
@@ -246,6 +321,7 @@ export function createRelay(config = {}) {
     if (method === 'POST' && path === '/v1/tasks') {
       const device = authDevice(req);
       if (!device) return sendJson(res, 401, { error: 'unauthorized' });
+      if (device.status !== 'active') return sendJson(res, 403, { error: 'device_pending' });
       let body;
       try {
         body = await readBody(req);
@@ -291,7 +367,7 @@ export function createRelay(config = {}) {
         return sendJson(res, 200, { tasks });
       }
       const device = authDevice(req);
-      if (device) {
+      if (device && device.status === 'active') {
         const tasks = store
           .listTasks()
           .filter((t) => t.device_id === device.id)
@@ -385,7 +461,9 @@ export function createRelay(config = {}) {
       if (!task) return sendJson(res, 404, { error: 'not_found' });
       if (authMuse(req)) return sendJson(res, 200, task);
       const device = authDevice(req);
-      if (device && device.id === task.device_id) return sendJson(res, 200, task);
+      if (device && device.status === 'active' && device.id === task.device_id) {
+        return sendJson(res, 200, task);
+      }
       return sendJson(res, 403, { error: 'forbidden' });
     }
 
@@ -412,6 +490,11 @@ export function createRelay(config = {}) {
     const device = authDevice(req);
     if (!device) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (device.status !== 'active') {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
     }

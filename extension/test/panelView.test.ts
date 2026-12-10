@@ -430,6 +430,7 @@ test('connStateLabel covers every connection state', () => {
   assert.equal(connStateLabel('connected'), 'Connected');
   assert.equal(connStateLabel('connecting'), 'Connecting…');
   assert.equal(connStateLabel('not-configured'), 'Not configured');
+  assert.equal(connStateLabel('pending'), 'Waiting for approval');
   assert.equal(connStateLabel('offline'), 'Offline');
   assert.equal(connStateLabel('anything-else'), 'Offline');
 });

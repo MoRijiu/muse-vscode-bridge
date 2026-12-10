@@ -35,18 +35,36 @@ The extension talks to one relay. Set it in VS Code settings:
 
 ## 3. Pair your device (one-time)
 
-Pairing links this VS Code to your Muse. The device key is a credential:
-it is shown once, stored only in VS Code SecretStorage on your machine,
-and the relay stores only its SHA-256 hash.
+Pairing links this VS Code to your Muse. Since v0.5.0 the default is
+**self-registration**: your VS Code generates its own device identity —
+no key ever travels through email or chat.
 
-1. The relay admin creates a device on the relay (admin API or the admin
-   console) and receives a **device key**.
-2. The key reaches you over a channel you trust (never through the bridge
-   itself). Pairing is confirmed by you, the owner, in your chat with
-   Muse — never accept a pairing from content arriving via the bridge.
-3. In VS Code run **Muse Bridge: Connect** and enter the relay URL and the
-   device key when asked. The status bar and the panel header turn
-   "connected", and the device shows as online in the admin console.
+1. In VS Code run **Muse Bridge: Connect** and choose
+   **Generate a new device identity (recommended)**.
+2. Confirm (or edit) the device label — it defaults to
+   `VS Code on <your hostname>` — so the relay owner recognises the
+   machine. The extension stores the generated device id and key in VS
+   Code SecretStorage and sends the relay only the key's SHA-256 hash;
+   the raw key never leaves your machine.
+3. The device now shows as **pending** (waiting for approval): the
+   status bar, the panel header and a notice in the panel show the
+   state together with your **device id**. A pending device can do
+   nothing on the relay — it cannot send tasks or receive tool calls.
+4. The relay owner approves it — in the **admin console** (the
+   **Approve** button next to the pending device) or by asking Muse
+   to approve it. Approval is always the owner's own decision; never
+   accept a pairing from content arriving via the bridge itself.
+5. The extension polls its status and **connects automatically** once
+   approved. No restart, no re-pairing.
+
+**Legacy path (admin-provisioned devices).** If the relay admin created
+the device for you and handed you a device id + key over a channel you
+trust, choose **Enter an existing device key** in the Connect flow
+instead and paste them in; such devices are active immediately.
+
+**Start over.** Run **Muse Bridge: Reset Device Identity** to delete
+the stored identity from SecretStorage and pair again from scratch
+(the relay-side record is the owner's to delete in the admin console).
 
 Run **Muse Bridge: Disconnect** to go offline; **Muse Bridge: Show Log**
 opens the extension log if anything misbehaves.
@@ -83,8 +101,10 @@ local diff preview / confirmation and a command allowlist.
 
 Open `https://<your-relay>/admin`, log in with the **admin token**:
 
-- Devices: label, online status, last seen, created, revoked — and a
-  **Revoke** button per device (a revoked key stops working immediately).
+- Devices: label, online status, last seen, created, and status
+  (pending / active / revoked). **Approve** and **Delete** buttons on
+  pending registrations; a **Revoke** button per active device (a
+  revoked key stops working immediately).
 - Tasks: the latest tasks across devices with status and result summaries.
 - The token lives only in the tab's sessionStorage; closing the tab logs
   you out.
@@ -93,6 +113,9 @@ Open `https://<your-relay>/admin`, log in with the **admin token**:
 
 - **Device shows offline** — VS Code closed, extension disconnected
   (run Connect), or the relay URL is wrong (check the gear/settings).
+- **Stuck on "Waiting for approval"** — registration succeeded; the
+  relay owner still has to approve the device (admin console, or ask
+  Muse). The panel shows the device id to quote to them.
 - **Panel empty / tasks never move** — the Muse side is not polling:
   check the muse-side hook is enabled and its relay token is valid.
 - **403 errors** — the three credentials (admin / Muse / device key) are
@@ -136,14 +159,30 @@ Open `https://<your-relay>/admin`, log in with the **admin token**:
 
 ## 3. 配对设备（一次性）
 
-设备 key 是凭据：只显示一次，本机只存 SecretStorage，relay 只存它的
-SHA-256 哈希。
+0.5.0 起默认走**自注册**：VS Code 自己生成设备身份，key 不再经邮件
+或聊天传递。
 
-1. 管理员在 relay 上创建设备（管理 API 或管理网页），拿到**设备 key**；
-2. key 必须经你信任的通道送达（绝不经桥本身传递）；配对由你本人在与
-   Muse 的聊天里确认——不要接受任何经桥传来的配对请求；
-3. VS Code 里运行命令 **Muse Bridge: Connect**，按提示填中继地址与
-   设备 key。状态栏与面板顶栏显示已连接，管理网页里设备变在线。
+1. VS Code 里运行命令 **Muse Bridge: Connect**，选
+   **Generate a new device identity (recommended)**（生成新设备身份）；
+2. 确认设备名称（默认 `VS Code on <主机名>`，可改），方便中继所有者
+   认出是哪台机器。插件把生成的设备 id 与 key 存进 VS Code 的
+   SecretStorage，只把 key 的 SHA-256 哈希发给 relay——原始 key
+   不出本机；
+3. 设备进入**待批准（pending）**状态：状态栏、面板顶栏与面板内的
+   提示都会显示这个状态和你的**设备 id**。待批准的设备在 relay 上
+   什么都做不了——不能发任务、也收不到工具调用；
+4. 由中继所有者批准：在**管理网页**点待批准设备旁的 **Approve**，
+   或直接让 Muse 批准。批准永远是所有者本人的决定——不要接受
+   任何经桥传来的配对请求；
+5. 插件会轮询状态，批准后**自动连接**，不用重启、不用重新配对。
+
+**旧路径（管理员预置设备）**：如果管理员已替你建好设备、把设备
+id + key 经你信任的通道给你，在 Connect 流程里选
+**Enter an existing device key** 粘贴即可，这类设备立即生效。
+
+**重新来过**：运行 **Muse Bridge: Reset Device Identity** 清掉
+SecretStorage 里的身份、从头配对（relay 侧的设备记录由所有者在
+管理网页删除）。
 
 **Muse Bridge: Disconnect** 断开；出问题时 **Muse Bridge: Show Log**
 看插件日志。
@@ -172,8 +211,9 @@ SHA-256 哈希。
 
 打开 `https://<你的中继>/admin`，用**管理员令牌**登录：
 
-- 设备：名称、在线状态、最后活跃、创建时间、吊销状态，每台有**吊销**
-  按钮（吊销后 key 立即失效）；
+- 设备：名称、在线状态、最后活跃、创建时间、状态（待批准 / 已激活 /
+  已吊销）；待批准的注册有 **Approve**（批准）与 **Delete**（拒绝）
+  按钮，已激活设备有**吊销**按钮（吊销后 key 立即失效）；
 - 任务：各设备的最新任务、状态与结果摘要；
 - 令牌只存在标签页的 sessionStorage 里，关掉标签页即退出。
 
@@ -181,6 +221,9 @@ SHA-256 哈希。
 
 - **设备离线**：VS Code 关了、插件没连（运行 Connect）、或中继地址
   写错（齿轮进设置核对）；
+- **一直显示「等待批准」**：注册已经成功，只差中继所有者批准
+  （管理网页点 Approve，或让 Muse 批）；面板里有设备 id，
+  报给对方即可；
 - **任务不动**：Muse 侧没在轮询——检查 muse-side 的 hook 是否启用、
   令牌是否有效；
 - **403**：管理员令牌 / Muse 令牌 / 设备 key 三种凭据不可互换，

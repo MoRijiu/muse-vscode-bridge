@@ -7,9 +7,9 @@ All timestamps are ISO 8601 UTC strings. Ids are random URL-safe strings.
 
 | Actor | Credential | Where it lives |
 | --- | --- | --- |
-| Operator (admin) | `BRIDGE_ADMIN_TOKEN` (relay env) | Whoever runs the relay; used only to create/revoke devices. |
+| Operator (admin) | `BRIDGE_ADMIN_TOKEN` (relay env) | Whoever runs the relay; used to approve, create and revoke devices. |
 | Muse side | `BRIDGE_MUSE_TOKEN` (relay env) | Muse's secure connector storage; used by the hook and helper. |
-| Extension (per device) | device key `mvb_…` | VS Code `SecretStorage` on the user's machine. The relay stores only its SHA-256 hash. Shown once at creation. |
+| Extension (per device) | device key `mvb_…` | VS Code `SecretStorage` on the user's machine. The relay stores only its SHA-256 hash. By default the extension generates the key itself and registers its hash (see below); in the legacy admin-provisioned flow the relay generates it and shows it once at creation. |
 
 Every request carries `Authorization: Bearer <credential>`. A credential
 only unlocks its own scope (see DESIGN.md §5); the relay rejects
@@ -25,19 +25,68 @@ cross-scope use with 403.
 admin console (static HTML, no data of its own). The console calls the
 APIs above with the admin token, which it keeps only in the browser tab's
 session storage; the pages themselves are public to load and every data
-endpoint keeps its existing auth.
+endpoint keeps its existing auth. The console shows each device's
+status; `pending` devices get **Approve** and **Delete** buttons
+(approve calls the endpoint below, delete rejects the registration).
+
+### Device status
+
+Every device has a status: `pending`, `active`, or `revoked`.
+
+- `pending` — self-registered, waiting for the owner to approve it.
+  A pending device has **zero capabilities**: it cannot submit tasks
+  (`POST /v1/tasks` → `403 device_pending`), cannot list tasks, and
+  its WebSocket upgrade is rejected with 403. It can only read its
+  own record (`GET /v1/devices/me`) to learn its status.
+- `active` — fully usable. Admin-created devices and every device
+  that existed before self-registration start here.
+- `revoked` — terminal; the device can no longer authenticate at all.
+
+Modelling note: storage keeps two fields — a `status` column
+(`pending` | `active`, default `active`; a guarded migration adds it
+to older databases, so pre-existing devices come up active) and the
+older boolean `revoked` flag. The public `status` reported by the API
+is `revoked` when the flag is set, otherwise the column's value.
+Revoking a device (DELETE, below) sets the flag and drops its live
+connection; approval only moves `pending → active`.
+
+### Devices (self-registration)
+- `POST /v1/devices/register` (**no auth** — the registration itself
+  is the credential claim) `{ "device_id", "label", "key_hash" }`
+  → `201 { "device_id", "label", "status": "pending" }`.
+  The client generates both values: `device_id` must match
+  `dev_` + at least 12 chars of `[A-Za-z0-9_-]`, and `key_hash` is the
+  lowercase hex SHA-256 of the device key — the relay never sees the
+  raw key in this flow. Invalid fields → `400` (`invalid_device_id`,
+  `invalid_body`, or `invalid_key_hash`); a duplicate device id →
+  `409 device_exists`; a key hash already registered to another
+  device → `409 key_hash_exists`.
+- `GET /v1/devices/me` (device key, any non-revoked status) → the
+  device's own record `{ "device_id", "label", "online",
+  "created_at", "last_seen_at", "revoked", "status" }`. The extension
+  polls this while pending to notice its approval. A revoked or
+  unknown key → `401`.
 
 ### Devices (admin)
 - `POST /v1/devices` `{ "label": "home laptop" }`
   → `201 { "device_id", "device_key", "label" }` — the key is returned
-  **once**; only its hash is kept.
-- `DELETE /v1/devices/:id` → revoke (the device can no longer connect).
+  **once**; only its hash is kept. Admin-created devices start
+  `active` (this is the legacy provisioning flow; the extension's
+  paste-a-key path pairs with it).
+- `POST /v1/devices/:id/approve` → moves a `pending` device to
+  `active` and returns the device record. `404` for an unknown id,
+  `409` for a revoked device.
+- `DELETE /v1/devices/:id` → revoke (the device can no longer
+  connect). Also serves as rejection for a `pending` registration:
+  the record is revoked and its key stops authenticating.
 - `GET /v1/devices` (admin or Muse token) → list with `online`,
-  `created_at`, `last_seen_at`, `revoked`. Never includes keys or hashes.
+  `created_at`, `last_seen_at`, `revoked`, `status`. Never includes
+  keys or hashes.
 
 ### Tasks (VS Code → Muse)
 - `POST /v1/tasks` (device key) `{ "instruction": "…", "context": {…}? }`
   → `201 task`. The task's `device_id` is taken from the credential.
+  A `pending` device is rejected with `403 device_pending`.
 - `GET /v1/inbox` (Muse token) → queued tasks, oldest first. Claimed
   tasks whose claim is older than 10 minutes are recycled to `queued`
   before listing (at-least-once delivery).
@@ -120,6 +169,8 @@ Tool names and argument shapes are defined in DESIGN.md §4. MVP tools:
 ## WebSocket (extension ⇄ relay)
 
 `GET /v1/device/connect` upgraded, with the device key as Bearer token.
+The upgrade is rejected with 403 unless the device is `active` —
+a `pending` device waits for approval instead of connecting.
 
 Messages (JSON text frames):
 
@@ -139,4 +190,6 @@ connection per device: a new connection replaces the old one.
 HTTP errors are `{ "error": "<machine_readable_code>" }` with a matching
 status code. Codes used in v1: `unauthorized`, `forbidden`,
 `invalid_body`, `progress_limit`, `not_found`, `conflict`,
-`device_offline`, `device_disconnected`, `tool_timeout`.
+`device_offline`, `device_disconnected`, `tool_timeout`,
+`invalid_device_id`, `invalid_key_hash`, `device_exists`,
+`key_hash_exists`, `device_pending`.

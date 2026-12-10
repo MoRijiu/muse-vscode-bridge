@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
-import { createRelay } from '../src/server.js';
+import { createRelay, hashKey } from '../src/server.js';
 
 const ADMIN = 'admin-token-for-tests';
 const MUSE = 'muse-token-for-tests';
@@ -357,6 +357,140 @@ test('task progress: chunk joins normalise to exactly one paragraph break', asyn
   const third = await post('Gamma');
   assert.equal(third.status, 200);
   assert.equal(third.data.progress, 'Alpha\n\nBeta\n\nGamma');
+});
+
+test('self-registration: malformed ids and hashes are rejected', async () => {
+  const goodHash = hashKey('mvb_some-key');
+  const badBodies = [
+    [{}, 'invalid_device_id'],
+    [{ device_id: 'dev_short', key_hash: goodHash }, 'invalid_device_id'], // suffix shorter than 12
+    [{ device_id: 'task_abcdefghijkl', key_hash: goodHash }, 'invalid_device_id'], // wrong prefix
+    [{ device_id: 'dev_has space!!xx', key_hash: goodHash }, 'invalid_device_id'], // illegal characters
+    [{ key_hash: goodHash }, 'invalid_device_id'], // missing id
+    [{ device_id: 'dev_abcdefghijkl', key_hash: 'not-hex' }, 'invalid_key_hash'],
+    [{ device_id: 'dev_abcdefghijkl', key_hash: goodHash.slice(2) }, 'invalid_key_hash'], // short hash
+    [{ device_id: 'dev_abcdefghijkl', key_hash: goodHash.toUpperCase() }, 'invalid_key_hash'], // hex is lowercase
+    [{ device_id: 'dev_abcdefghijkl' }, 'invalid_key_hash'], // missing hash
+  ];
+  for (const [body, code] of badBodies) {
+    const res = await api('POST', '/v1/devices/register', { body });
+    assert.equal(res.status, 400, JSON.stringify(body));
+    assert.equal(res.data.error, code, JSON.stringify(body));
+  }
+
+  // The admin console knows how to approve and delete pending devices.
+  const admin = await raw('/admin');
+  assert.equal(admin.status, 200);
+  assert.ok(admin.text.includes('Approve'));
+  assert.ok(admin.text.includes('pending'));
+});
+
+test('self-registration: pending device is powerless until the owner approves', async () => {
+  const rawKey = 'mvb_self-registered-key-for-tests';
+  const id = 'dev_selfreg_test_01';
+  // Registration is public and takes only the key's hash.
+  const reg = await api('POST', '/v1/devices/register', {
+    body: { device_id: id, label: 'self registered', key_hash: hashKey(rawKey) },
+  });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.data.device_id, id);
+  assert.equal(reg.data.status, 'pending');
+  assert.ok(!JSON.stringify(reg.data).includes(rawKey));
+  assert.ok(!JSON.stringify(reg.data).includes(hashKey(rawKey)));
+
+  // Duplicate device id and duplicate key hash both conflict.
+  const dupId = await api('POST', '/v1/devices/register', {
+    body: { device_id: id, label: 'again', key_hash: hashKey('mvb_other-key') },
+  });
+  assert.equal(dupId.status, 409);
+  assert.equal(dupId.data.error, 'device_exists');
+  const dupHash = await api('POST', '/v1/devices/register', {
+    body: { device_id: 'dev_selfreg_test_02', label: 'again', key_hash: hashKey(rawKey) },
+  });
+  assert.equal(dupHash.status, 409);
+  assert.equal(dupHash.data.error, 'key_hash_exists');
+
+  // A pending device can learn its own status — and nothing more.
+  const me = await api('GET', '/v1/devices/me', { token: rawKey });
+  assert.equal(me.status, 200);
+  assert.equal(me.data.device_id, id);
+  assert.equal(me.data.status, 'pending');
+  const meAnon = await api('GET', '/v1/devices/me');
+  assert.equal(meAnon.status, 401);
+
+  const submit = await api('POST', '/v1/tasks', {
+    token: rawKey,
+    body: { instruction: 'too soon' },
+  });
+  assert.equal(submit.status, 403);
+  assert.equal(submit.data.error, 'device_pending');
+
+  const ownTasks = await api('GET', '/v1/tasks', { token: rawKey });
+  assert.equal(ownTasks.status, 403);
+
+  await assert.rejects(
+    new Promise((resolve, reject) => {
+      const bad = new WebSocket(`${base.replace('http', 'ws')}/v1/device/connect`, {
+        headers: { authorization: `Bearer ${rawKey}` },
+      });
+      bad.on('open', () => resolve());
+      bad.on('error', reject);
+    }),
+  );
+
+  // The admin sees the pending device.
+  const devices = await api('GET', '/v1/devices', { token: ADMIN });
+  const shown = devices.data.devices.find((d) => d.device_id === id);
+  assert.ok(shown);
+  assert.equal(shown.status, 'pending');
+  assert.equal(shown.online, false);
+
+  // Approval is admin-only, and unknown ids 404.
+  const approveAnon = await api('POST', `/v1/devices/${id}/approve`, {});
+  assert.equal(approveAnon.status, 403);
+  const approveMuse = await api('POST', `/v1/devices/${id}/approve`, { token: MUSE });
+  assert.equal(approveMuse.status, 403);
+  const approveMissing = await api('POST', '/v1/devices/dev_missing_00000/approve', {
+    token: ADMIN,
+  });
+  assert.equal(approveMissing.status, 404);
+
+  const approved = await api('POST', `/v1/devices/${id}/approve`, { token: ADMIN });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.status, 'active');
+
+  const meAfter = await api('GET', '/v1/devices/me', { token: rawKey });
+  assert.equal(meAfter.data.status, 'active');
+
+  // End to end after approval: WS connect, task submit, claim, result.
+  const sock = new WebSocket(`${base.replace('http', 'ws')}/v1/device/connect`, {
+    headers: { authorization: `Bearer ${rawKey}` },
+  });
+  const hello = await new Promise((resolve, reject) => {
+    sock.on('message', (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'hello') resolve(msg);
+    });
+    sock.on('error', reject);
+  });
+  assert.equal(hello.device_id, id);
+  sock.close();
+
+  const task = await api('POST', '/v1/tasks', {
+    token: rawKey,
+    body: { instruction: 'now I may' },
+  });
+  assert.equal(task.status, 201);
+  const claim = await api('POST', `/v1/tasks/${task.data.id}/claim`, { token: MUSE });
+  assert.equal(claim.status, 200);
+  const result = await api('POST', `/v1/tasks/${task.data.id}/result`, {
+    token: MUSE,
+    body: { status: 'done', summary: 'approved and working' },
+  });
+  assert.equal(result.status, 200);
+  const fetched = await api('GET', `/v1/tasks/${task.data.id}`, { token: rawKey });
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.data.status, 'done');
 });
 
 test('revoked device can no longer connect or submit', async () => {

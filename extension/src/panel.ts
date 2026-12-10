@@ -33,6 +33,10 @@ export interface PanelSnapshot {
   configured: boolean;
   deviceId: string;
   relayUrl: string;
+  /** Relay-side device status: 'pending' while a self-registered
+   *  device awaits owner approval, 'active' once usable, '' when
+   *  unknown (e.g. a legacy admin-provisioned pairing). */
+  deviceStatus: string;
   /** Base name of the active editor's file ('' when none) — the file
    *  that will be attached as task context, shown as a composer chip. */
   activeFile: string;
@@ -174,6 +178,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
       configured: snap.configured,
       deviceId: snap.deviceId,
       relayUrl: snap.relayUrl,
+      deviceStatus: snap.deviceStatus,
       activeFile: snap.activeFile,
       tasks: toConversationOrder(items),
       tasksError: tasks === undefined,

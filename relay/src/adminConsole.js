@@ -36,6 +36,7 @@ export const ADMIN_PAGE_HTML = `<!DOCTYPE html>
   .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
   .on { background: #14532d; color: #bbf7d0; }
   .off { background: #3a3d45; color: #c6c9d1; }
+  .pend { background: #554407; color: #fde68a; }
   .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;
           background: #3a3d45; color: #e6e7ea; }
   .chip-queued { background: #554407; color: #fde68a; }
@@ -132,11 +133,20 @@ export const ADMIN_PAGE_HTML = `<!DOCTYPE html>
       var status = el('td');
       status.appendChild(el('span', 'badge ' + (d.online ? 'on' : 'off'), d.online ? 'online' : 'offline'));
       if (d.revoked) status.appendChild(el('span', 'revoked', ' revoked'));
+      else if (d.status === 'pending') status.appendChild(el('span', 'badge pend', 'pending'));
       tr.appendChild(status);
       tr.appendChild(el('td', null, fmt(d.last_seen_at)));
       tr.appendChild(el('td', null, fmt(d.created_at)));
       var action = el('td');
-      if (!d.revoked) {
+      if (!d.revoked && d.status === 'pending') {
+        var approveBtn = el('button', null, 'Approve');
+        approveBtn.addEventListener('click', function () { approve(d); });
+        action.appendChild(approveBtn);
+        action.appendChild(document.createTextNode(' '));
+        var deleteBtn = el('button', 'danger', 'Delete');
+        deleteBtn.addEventListener('click', function () { removeDevice(d); });
+        action.appendChild(deleteBtn);
+      } else if (!d.revoked) {
         var btn = el('button', 'danger', 'Revoke');
         btn.addEventListener('click', function () { revoke(d); });
         action.appendChild(btn);
@@ -177,6 +187,20 @@ export const ADMIN_PAGE_HTML = `<!DOCTYPE html>
     api('/v1/devices/' + encodeURIComponent(d.device_id), { method: 'DELETE' })
       .then(load)
       .catch(function (e) { $('loadErr').textContent = 'Revoke failed: ' + e.message; });
+  }
+
+  function approve(d) {
+    if (!confirm('Approve device "' + d.label + '" (' + d.device_id + ')? It will be able to connect and send tasks. Only approve devices you recognise.')) return;
+    api('/v1/devices/' + encodeURIComponent(d.device_id) + '/approve', { method: 'POST' })
+      .then(load)
+      .catch(function (e) { $('loadErr').textContent = 'Approve failed: ' + e.message; });
+  }
+
+  function removeDevice(d) {
+    if (!confirm('Delete device "' + d.label + '" (' + d.device_id + ')? This rejects the registration; the device will never be able to connect with this key.')) return;
+    api('/v1/devices/' + encodeURIComponent(d.device_id), { method: 'DELETE' })
+      .then(load)
+      .catch(function (e) { $('loadErr').textContent = 'Delete failed: ' + e.message; });
   }
 
   function load() {
