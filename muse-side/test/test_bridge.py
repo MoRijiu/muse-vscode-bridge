@@ -42,6 +42,9 @@ class StubRelay(BaseHTTPRequestHandler):
         elif self.path == "/v1/tasks/task_1/result":
             payload, status = {"id": "task_1", "status": body["status"],
                                 "result": {"summary": body["summary"]}}, 200
+        elif self.path == "/v1/tasks/task_1/progress":
+            payload, status = {"id": "task_1", "status": "claimed",
+                                "progress": body["text"]}, 200
         elif self.path == "/v1/tasks/task_1":
             payload, status = {"id": "task_1", "status": "done"}, 200
         elif self.path == "/v1/tools/call":
@@ -127,6 +130,22 @@ class BridgeCliTest(unittest.TestCase):
         method, path, _, _, body = self.last_request()
         self.assertEqual((method, path), ("POST", "/v1/tasks/task_1/result"))
         self.assertEqual(body, {"status": "done", "summary": "all fixed"})
+
+    def test_progress(self):
+        r = self.run_cli("progress", "task_1", "Section one.")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["progress"], "Section one.")
+        method, path, auth, _, body = self.last_request()
+        self.assertEqual((method, path), ("POST", "/v1/tasks/task_1/progress"))
+        self.assertEqual(auth, f"Bearer {TOKEN}")
+        self.assertEqual(body, {"text": "Section one."})
+
+    def test_progress_rejects_empty_text(self):
+        r = self.run_cli("progress", "task_1", "")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("error", json.loads(r.stderr))
+        self.assertEqual(REQUESTS, [])  # rejected before any HTTP call
 
     def test_result_rejects_bad_status(self):
         r = self.run_cli("result", "task_1", "maybe", "x")

@@ -4,6 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,6 +135,87 @@ test('legacy JSON is imported once, renamed aside, and never re-imported', async
     assert.equal(tasks.data.tasks.length, 1);
     await relay.close();
   }
+});
+
+test('progress persists across restart and the total cap is enforced', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-progress-'));
+  const dbFile = join(dir, 'relay.db');
+  let deviceKey;
+  let taskId;
+  {
+    const { relay, base } = await startRelay({ dbFile });
+    const created = await api(base, 'POST', '/v1/devices', {
+      token: ADMIN,
+      body: { label: 'streamer' },
+    });
+    deviceKey = created.data.device_key;
+    const task = await api(base, 'POST', '/v1/tasks', {
+      token: deviceKey,
+      body: { instruction: 'fill the progress buffer' },
+    });
+    taskId = task.data.id;
+    const claim = await api(base, 'POST', `/v1/tasks/${taskId}/claim`, { token: MUSE });
+    assert.equal(claim.status, 200);
+
+    // 25 chunks x 8000 chars = exactly the 200k total cap.
+    for (let i = 0; i < 25; i++) {
+      const chunk = await api(base, 'POST', `/v1/tasks/${taskId}/progress`, {
+        token: MUSE,
+        body: { text: 'x'.repeat(8000) },
+      });
+      assert.equal(chunk.status, 200);
+    }
+    const overCap = await api(base, 'POST', `/v1/tasks/${taskId}/progress`, {
+      token: MUSE,
+      body: { text: 'one too many' },
+    });
+    assert.equal(overCap.status, 400);
+    assert.equal(overCap.data.error, 'progress_limit');
+    await relay.close();
+  }
+  {
+    const { relay, base } = await startRelay({ dbFile });
+    const fetched = await api(base, 'GET', `/v1/tasks/${taskId}`, { token: MUSE });
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.data.progress.length, 200_000);
+    await relay.close();
+  }
+});
+
+test('databases from before progress streaming gain the column on open', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-progress-migrate-'));
+  const dbFile = join(dir, 'relay.db');
+  const old = new DatabaseSync(dbFile);
+  old.exec(`
+    CREATE TABLE tasks (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      instruction TEXT NOT NULL,
+      context TEXT,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      claimed_at TEXT,
+      result TEXT,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO tasks (id, device_id, instruction, context, status, created_at, claimed_at, result, updated_at)
+    VALUES ('task_old', 'dev_old', 'written before progress existed', NULL, 'claimed',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z', NULL, '2026-01-01T00:01:00.000Z');
+  `);
+  old.close();
+
+  const { relay, base } = await startRelay({ dbFile });
+  const fetched = await api(base, 'GET', '/v1/tasks/task_old', { token: MUSE });
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.data.progress, '');
+
+  const posted = await api(base, 'POST', '/v1/tasks/task_old/progress', {
+    token: MUSE,
+    body: { text: 'now it streams' },
+  });
+  assert.equal(posted.status, 200);
+  assert.equal(posted.data.progress, 'now it streams');
+  await relay.close();
 });
 
 test('concurrent claims: exactly one wins, the other conflicts', async () => {

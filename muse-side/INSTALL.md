@@ -87,6 +87,12 @@ If all three steps pass, the bridge is live.
 - A task is only done when its `result` is posted; a claimed task left
   without a result is recycled by the relay after 10 minutes and will
   be delivered again.
+- For longer answers, stream them: while the task is claimed, post
+  each finished section with `bridge.py progress <task_id>
+  "<section>"` so the user watches the answer unfold in the panel,
+  then finish with `bridge.py result …` as usual. Progress posts are
+  only accepted while the task is claimed (chunk ≤ 8000 characters,
+  total ≤ 200 000); a short answer needs none.
 - Reuse is safe: tool calls carry `call_id`s and the relay deduplicates
   retries, so a retried call does not execute twice.
 - Stay in read-only mode until the user explicitly asks for write or

@@ -43,6 +43,13 @@ endpoint keeps its existing auth.
   before listing (at-least-once delivery).
 - `POST /v1/tasks/:id/claim` (Muse token) → atomically moves
   `queued → claimed`; `409` if not queued.
+- `POST /v1/tasks/:id/progress` (Muse token) `{ "text": "…" }` →
+  appends the chunk to the task's accumulated `progress` text and
+  returns the task. Only while the task is `claimed`; `409` otherwise.
+  A chunk must be a non-empty string of at most 8000 characters, and
+  the accumulated total is capped at 200 000 characters — violations
+  are `400` (`invalid_body` for a bad chunk, `progress_limit` when the
+  total cap would be exceeded). See "Chunked progress" below.
 - `POST /v1/tasks/:id/result` (Muse token)
   `{ "status": "done" | "failed", "summary": "…" }` → final state.
 - `GET /v1/tasks/:id` (device key of the owning device, or Muse token)
@@ -57,10 +64,31 @@ endpoint keeps its existing auth.
 Task object:
 ```json
 { "id", "device_id", "instruction", "context", "status",
-  "created_at", "claimed_at", "result", "updated_at" }
+  "created_at", "claimed_at", "progress", "result", "updated_at" }
 ```
-`status` ∈ `queued | claimed | done | failed`. `result` is
-`{ "status", "summary", "at" }` once finished, else `null`.
+`status` ∈ `queued | claimed | done | failed`. `progress` is the
+accumulated progress text the agent streamed while the task was
+claimed (`""` when none); it appears in every task response — single
+`GET`, both list scopes, and the claim/progress/result responses.
+`result` is `{ "status", "summary", "at" }` once finished, else
+`null`.
+
+### Chunked progress (agent → user, while a task runs)
+
+Progress streaming is paragraph-level, not token-level: the agent
+composes its answer in sections and pushes each finished section with
+`POST /v1/tasks/:id/progress` as soon as it is ready, instead of
+holding everything back for the final `result`. The extension panel
+polls the task and renders the accumulated `progress`, so the user
+watches the answer unfold section by section. Rules of thumb for the
+agent:
+
+- Claim first — progress is only accepted while `claimed`.
+- Post per finished section (a paragraph or a list), not per line;
+  each chunk is capped at 8000 characters anyway.
+- Progress is a draft the user watches, not the deliverable: finish
+  with `POST /v1/tasks/:id/result` exactly as before. The accumulated
+  progress stays on the task afterwards for reference.
 
 ### Tool calls (Muse → VS Code)
 - `POST /v1/tools/call` (Muse token)
@@ -100,5 +128,5 @@ connection per device: a new connection replaces the old one.
 
 HTTP errors are `{ "error": "<machine_readable_code>" }` with a matching
 status code. Codes used in v1: `unauthorized`, `forbidden`,
-`invalid_body`, `not_found`, `conflict`, `device_offline`,
-`device_disconnected`, `tool_timeout`.
+`invalid_body`, `progress_limit`, `not_found`, `conflict`,
+`device_offline`, `device_disconnected`, `tool_timeout`.

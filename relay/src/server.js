@@ -11,6 +11,8 @@ import { ADMIN_PAGE_HTML, LANDING_PAGE_HTML } from './adminConsole.js';
 
 const CLAIM_STALE_MS = 10 * 60 * 1000;
 const CALL_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_PROGRESS_CHUNK_CHARS = 8000;
+const MAX_PROGRESS_CHARS = 200_000;
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 const MAX_TOOL_TIMEOUT_MS = 120_000;
 
@@ -262,6 +264,7 @@ export function createRelay(config = {}) {
         status: 'queued',
         created_at: now,
         claimed_at: null,
+        progress: '',
         result: null,
         updated_at: now,
       };
@@ -320,6 +323,38 @@ export function createRelay(config = {}) {
       task.updated_at = task.claimed_at;
       store.updateTask(task);
       return sendJson(res, 200, task);
+    }
+
+    const progressMatch = path.match(/^\/v1\/tasks\/([^/]+)\/progress$/);
+    if (method === 'POST' && progressMatch) {
+      if (!authMuse(req)) return sendJson(res, 403, { error: 'forbidden' });
+      const task = store.getTask(decodeURIComponent(progressMatch[1]));
+      if (!task) return sendJson(res, 404, { error: 'not_found' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid_body' });
+      }
+      if (
+        typeof body.text !== 'string' ||
+        body.text.length === 0 ||
+        body.text.length > MAX_PROGRESS_CHUNK_CHARS
+      ) {
+        return sendJson(res, 400, { error: 'invalid_body' });
+      }
+      if (task.status !== 'claimed') return sendJson(res, 409, { error: 'conflict' });
+      const updated = store.appendProgress(task.id, body.text, MAX_PROGRESS_CHARS);
+      if (!updated) {
+        // The atomic append was rejected: either the task left the
+        // claimed state concurrently, or the total cap is reached.
+        const current = store.getTask(task.id);
+        if (current && current.status !== 'claimed') {
+          return sendJson(res, 409, { error: 'conflict' });
+        }
+        return sendJson(res, 400, { error: 'progress_limit' });
+      }
+      return sendJson(res, 200, updated);
     }
 
     const resultMatch = path.match(/^\/v1\/tasks\/([^/]+)\/result$/);

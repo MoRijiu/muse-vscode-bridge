@@ -26,6 +26,7 @@ exit code.
 | `bridge.py devices` | `GET /v1/devices` |
 | `bridge.py inbox` | `GET /v1/inbox` |
 | `bridge.py claim <task_id>` | `POST /v1/tasks/:id/claim` |
+| `bridge.py progress <task_id> <text>` | `POST /v1/tasks/:id/progress` |
 | `bridge.py result <task_id> <done\|failed> <summary>` | `POST /v1/tasks/:id/result` |
 | `bridge.py call <device_id> <tool> [args_json] [--timeout-ms N]` | `POST /v1/tools/call` |
 | `bridge.py task <task_id>` | `GET /v1/tasks/:id` |
@@ -73,6 +74,14 @@ Requires `bash`, `python3`, `jq`, `flock`.
 <id>`, do the work with `bridge.py call …`, finish with
 `bridge.py result <id> done|failed "<summary>"`. Delete the processing
 file when the batch is done.
+
+**Streaming longer answers:** while a task is claimed, post each
+finished section of a long answer with `bridge.py progress <id>
+"<section>"` as you produce it — the user's panel shows the sections
+appearing one by one instead of one wall of text at the end. Progress
+is a watched draft, not the deliverable: still finish with
+`bridge.py result …` exactly as above. Short answers need no progress
+posts at all.
 
 ## Install
 
