@@ -5,8 +5,13 @@
 // view only exchanges postMessage JSON with this provider:
 //   webview → host: { type: 'send', instruction } | { type: 'refresh' }
 //                   | { type: 'toggleConnection' } | { type: 'openSettings' }
+//                   | { type: 'copy', key, text } | { type: 'copyAll' }
 //   host → webview: { type: 'state', … } | { type: 'sent' }
 //                   | { type: 'sendError', error }
+//                   | { type: 'copied', key } | { type: 'copyError', error }
+// Clipboard writes happen here in the host (vscode.env.clipboard);
+// the webview only ever asks and then flashes its copy button on the
+// 'copied' ack.
 // While the view is visible it re-fetches the task list — every 2s
 // while a task is claimed (so streamed progress feels live), 5s
 // otherwise. Tasks are pushed oldest-first, conversation style.
@@ -15,6 +20,7 @@ import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import type { BridgeTask } from './relayClient';
 import {
+  buildConversationMarkdown,
   buildPanelHtml,
   connStateLabel,
   pollIntervalMs,
@@ -58,17 +64,23 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     view.webview.options = { enableScripts: true, localResourceRoots: [] };
     view.webview.html = buildPanelHtml(randomBytes(16).toString('base64'), view.webview.cspSource);
 
-    view.webview.onDidReceiveMessage((msg: { type?: string; instruction?: string }) => {
-      if (msg.type === 'refresh') {
-        void this.refresh();
-      } else if (msg.type === 'send') {
-        void this.handleSend(String(msg.instruction ?? ''));
-      } else if (msg.type === 'toggleConnection') {
-        this.deps.toggleConnection();
-      } else if (msg.type === 'openSettings') {
-        this.deps.openSettings();
-      }
-    });
+    view.webview.onDidReceiveMessage(
+      (msg: { type?: string; instruction?: string; text?: string; key?: string }) => {
+        if (msg.type === 'refresh') {
+          void this.refresh();
+        } else if (msg.type === 'send') {
+          void this.handleSend(String(msg.instruction ?? ''));
+        } else if (msg.type === 'toggleConnection') {
+          this.deps.toggleConnection();
+        } else if (msg.type === 'openSettings') {
+          this.deps.openSettings();
+        } else if (msg.type === 'copy') {
+          void this.handleCopy(String(msg.key ?? ''), String(msg.text ?? ''));
+        } else if (msg.type === 'copyAll') {
+          void this.handleCopyAll();
+        }
+      },
+    );
     view.onDidChangeVisibility(() => {
       if (view.visible) {
         void this.refresh();
@@ -109,6 +121,31 @@ export class PanelProvider implements vscode.WebviewViewProvider {
       this.timer = undefined;
     }
     this.timerIntervalMs = 0;
+  }
+
+  /** Write `text` to the clipboard and ack so the webview can flash
+   *  the copy button that asked. */
+  private async handleCopy(key: string, text: string): Promise<void> {
+    if (!text) return;
+    try {
+      await vscode.env.clipboard.writeText(text);
+      this.post({ type: 'copied', key });
+    } catch {
+      this.post({ type: 'copyError', error: 'Copy failed' });
+    }
+  }
+
+  /** Copy the whole visible conversation as one Markdown document. */
+  private async handleCopyAll(): Promise<void> {
+    const snap = this.deps.getSnapshot();
+    if (!snap.configured) return;
+    const tasks = await this.deps.listTasks();
+    const markdown = buildConversationMarkdown(toConversationOrder(prepareTaskItems(tasks ?? [])));
+    if (!markdown) {
+      this.post({ type: 'copyError', error: 'Nothing to copy yet' });
+      return;
+    }
+    await this.handleCopy('all', markdown);
   }
 
   private async handleSend(instruction: string): Promise<void> {

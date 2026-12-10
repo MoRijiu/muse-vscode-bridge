@@ -7,9 +7,13 @@
 // instructions and Muse's answers sit in chat bubbles, with a
 // chat-style read receipt under the user's bubble. While a task is
 // claimed, its accumulated `progress` text streams into the answer
-// bubble append-only (plain text, never re-parsed); when the task
-// lands, one final render swaps in the markdown rendering of the
-// result.
+// bubble formatted, append-only at block level: blocks terminated by a
+// blank-line boundary are parsed and rendered once, and only the
+// trailing still-growing block is shown as plain text (see
+// splitStreamText / prepareStreamRender). When the task lands, the
+// streamed body stays — the tail block is finalised in place and the
+// result summary drops to a small footer line instead of replacing
+// the answer.
 //
 // Security rules baked in here:
 // - The document carries a strict CSP: scripts run only with the
@@ -21,6 +25,9 @@
 export interface TaskItem {
   id: string;
   instruction: string;
+  /** Full instruction text (the display `instruction` is preview-capped);
+   *  used by the per-message copy button. */
+  instructionText: string;
   status: string;
   /** Chat-style read receipt shown under the user's bubble. */
   receipt: ReceiptInfo;
@@ -32,7 +39,28 @@ export interface TaskItem {
   answerSource: AnswerSource;
   /** `answer` pre-parsed into markdown blocks for the webview. */
   answerBlocks: MdBlock[];
+  /**
+   * While claimed: the formatted blocks of the progress text that are
+   * settled (blank-line terminated). They are a prefix of the final
+   * `answerBlocks`, so the webview appends them once and, at
+   * completion, only appends the remainder.
+   */
+  streamSettledBlocks: MdBlock[];
+  /** While claimed: the raw text of the trailing, still-growing block. */
+  streamTail: string;
+  /**
+   * Small status line shown under a finished answer when the streamed
+   * body is kept and the result summary would otherwise be lost
+   * (e.g. "完成 · <summary>"); '' when there is nothing to add.
+   */
+  answerFooter: string;
   createdAt: string;
+  claimedAt: string;
+  updatedAt: string;
+  /** Hover tooltip for the user's bubble (send time); '' = no tooltip. */
+  userTooltip: string;
+  /** Hover tooltip for the assistant's bubble (read / finish time). */
+  assistantTooltip: string;
 }
 
 export type AnswerSource = 'summary' | 'progress' | 'none';
@@ -259,6 +287,87 @@ export function parseMarkdownLite(text: string): MdBlock[] {
 }
 
 // ---------------------------------------------------------------------------
+// Streaming render: formatted, append-only at block level
+// ---------------------------------------------------------------------------
+
+/**
+ * Split accumulated progress text into the part that can no longer
+ * change and the trailing part that is still growing.
+ *
+ * Progress only ever grows by appending, and relay-joined sections are
+ * separated by exactly one blank line. Everything up to and including
+ * the LAST blank line that sits outside a fenced code block is
+ * `settled`: parsing it yields blocks that any future append leaves
+ * untouched (the parser is back in its ground state at a blank-line
+ * boundary, and an unclosed fence swallows its blank lines, so they
+ * never count as boundaries). The remainder is the `tail` — the one
+ * block still being written, shown as plain text until it settles.
+ */
+export function splitStreamText(text: string): { settled: string; tail: string } {
+  const norm = text.replace(/\r\n/g, '\n');
+  if (!norm) return { settled: '', tail: '' };
+  const rawLines = norm.split('\n');
+  // A trailing "\n" leaves an empty artifact element that is not a
+  // real line; drop it so it can't masquerade as a blank line (a lone
+  // trailing newline does NOT settle a paragraph — the next append
+  // continues it).
+  const lines = norm.endsWith('\n') ? rawLines.slice(0, -1) : rawLines;
+  let inFence = false;
+  let boundaryEnd = 0; // char offset just past the last settled blank line
+  let offset = 0;
+  for (const line of lines) {
+    const lineEnd = offset + line.length + 1; // +1 for the '\n'
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+    } else if (!inFence && !line.trim()) {
+      boundaryEnd = lineEnd;
+    }
+    offset = lineEnd;
+  }
+  if (!boundaryEnd) return { settled: '', tail: norm };
+  return { settled: norm.slice(0, boundaryEnd), tail: norm.slice(boundaryEnd) };
+}
+
+export interface StreamRender {
+  /** Formatted blocks parsed from the settled part of the text. */
+  settledBlocks: MdBlock[];
+  /** Raw text of the trailing, still-growing block ('' when none). */
+  tail: string;
+}
+
+/**
+ * Prepare one streaming update for `text`: the settled part parsed
+ * into markdown blocks (rendered once, formatted — headings, lists,
+ * code fences and indentation intact) plus the raw growing tail.
+ * Because the settled text ends at a blank-line boundary, its blocks
+ * are always a prefix of parsing the full final text.
+ */
+export function prepareStreamRender(text: string): StreamRender {
+  const { settled, tail } = splitStreamText(text);
+  return { settledBlocks: settled ? parseMarkdownLite(settled) : [], tail };
+}
+
+export interface BlockAppendPlan {
+  /** True when the already-rendered blocks cannot be a prefix of the
+   *  new ones (caller clears and re-renders from `appendFrom`). */
+  reset: boolean;
+  /** Index of the first block that still needs rendering. */
+  appendFrom: number;
+}
+
+/**
+ * Decide how a webview turn that has already rendered `renderedCount`
+ * formatted blocks should absorb a fresh parse of `nextCount` blocks:
+ * append only the blocks past the ones on screen; if the new parse is
+ * somehow shorter (texts are append-only, so this means state was
+ * reset elsewhere), fall back to a full re-render.
+ */
+export function planBlockAppend(renderedCount: number, nextCount: number): BlockAppendPlan {
+  if (nextCount < renderedCount) return { reset: true, appendFrom: 0 };
+  return { reset: false, appendFrom: renderedCount };
+}
+
+// ---------------------------------------------------------------------------
 // Task preparation
 // ---------------------------------------------------------------------------
 
@@ -284,9 +393,12 @@ function capText(value: string, cap: number): string {
 }
 
 /**
- * Which text an assistant turn shows: while a task is claimed, the
- * streaming progress; once it finishes, the result summary (falling
- * back to whatever progress accumulated if there is no summary).
+ * Which text an assistant turn shows as its body: while a task is
+ * claimed, the streaming progress; once it finishes, the accumulated
+ * progress stays as the body (the user watched it being written — it
+ * is never swapped out), and the result summary only takes over when
+ * nothing was streamed. The summary is not lost in that case: it is
+ * shown as a footer line instead (see completionFooter).
  */
 export function displayAnswer(
   status: string,
@@ -294,12 +406,72 @@ export function displayAnswer(
   progress: string,
 ): { source: AnswerSource; text: string } {
   if (status === 'done' || status === 'failed') {
-    if (summary) return { source: 'summary', text: summary };
     if (progress) return { source: 'progress', text: progress };
+    if (summary) return { source: 'summary', text: summary };
     return { source: 'none', text: '' };
   }
   if (status === 'claimed' && progress) return { source: 'progress', text: progress };
   return { source: 'none', text: '' };
+}
+
+/**
+ * The small status line under a finished answer: when the streamed
+ * body is kept as the answer, the result summary moves here so it is
+ * still visible ("完成 · <summary>" / "失败 · <summary>"). Returns ''
+ * when there is no summary, when nothing was streamed (the summary IS
+ * the body then), or when the summary adds nothing over the body.
+ */
+export function completionFooter(status: string, summary: string, progress: string): string {
+  if (status !== 'done' && status !== 'failed') return '';
+  if (!progress || !summary || summary === progress) return '';
+  return `${status === 'done' ? '完成' : '失败'} · ${summary}`;
+}
+
+// ---------------------------------------------------------------------------
+// Hover timestamps — each bubble explains when things happened
+// ---------------------------------------------------------------------------
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * Format an ISO timestamp as "YYYY-MM-DD HH:mm:ss" in the viewer's
+ * local time. Returns '' for empty or unparseable input so callers can
+ * simply omit the tooltip.
+ */
+export function formatTimestamp(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return (
+    `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
+    `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+  );
+}
+
+/** Tooltip for the user's bubble: when the task was sent. */
+export function sendTimeTooltip(createdAt: string): string {
+  const t = formatTimestamp(createdAt);
+  return t ? `发送时间：${t}` : '';
+}
+
+/**
+ * Tooltip for the assistant's bubble: while the task is claimed, the
+ * time Muse picked it up （已读时间 from claimed_at); once it lands,
+ * the completion time (updated_at). '' when nothing meaningful exists
+ * yet (e.g. still queued).
+ */
+export function receiveTimeTooltip(status: string, claimedAt: string, updatedAt: string): string {
+  if (status === 'done' || status === 'failed') {
+    const t = formatTimestamp(updatedAt);
+    return t ? `完成时间：${t}` : '';
+  }
+  if (status === 'claimed') {
+    const t = formatTimestamp(claimedAt);
+    return t ? `已读时间：${t}` : '';
+  }
+  return '';
 }
 
 /**
@@ -322,9 +494,17 @@ export function prepareTaskItems(tasks: unknown, cap: number = TASK_LIST_CAP): T
     const summary = capText(asString(result.summary), ANSWER_CAP);
     const progress = capText(asString(t.progress), ANSWER_CAP);
     const answer = displayAnswer(status, summary, progress);
+    const stream =
+      status === 'claimed' && progress
+        ? prepareStreamRender(progress)
+        : { settledBlocks: [] as MdBlock[], tail: '' };
+    const createdAt = asString(t.created_at);
+    const claimedAt = asString(t.claimed_at);
+    const updatedAt = asString(t.updated_at);
     items.push({
       id,
       instruction: capText(asString(t.instruction), INSTRUCTION_PREVIEW_CAP),
+      instructionText: asString(t.instruction),
       status,
       receipt: receiptForStatus(status),
       summary,
@@ -332,7 +512,14 @@ export function prepareTaskItems(tasks: unknown, cap: number = TASK_LIST_CAP): T
       answer: answer.text,
       answerSource: answer.source,
       answerBlocks: answer.text ? parseMarkdownLite(answer.text) : [],
-      createdAt: asString(t.created_at),
+      streamSettledBlocks: stream.settledBlocks,
+      streamTail: stream.tail,
+      answerFooter: completionFooter(status, summary, progress),
+      createdAt,
+      claimedAt,
+      updatedAt,
+      userTooltip: sendTimeTooltip(createdAt),
+      assistantTooltip: receiveTimeTooltip(status, claimedAt, updatedAt),
     });
   }
   items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -343,6 +530,23 @@ export function prepareTaskItems(tasks: unknown, cap: number = TASK_LIST_CAP): T
  *  Returns a copy — the input is not mutated. */
 export function toConversationOrder(items: TaskItem[]): TaskItem[] {
   return [...items].reverse();
+}
+
+/**
+ * Compose the whole conversation as one Markdown document: for each
+ * task (expected in conversation order, oldest first) a "## 我"
+ * section with the full instruction and a "## Muse" section with
+ * the full answer text, skipping whichever side has no content — and
+ * tasks with neither. Returns '' when there is nothing to copy.
+ */
+export function buildConversationMarkdown(items: TaskItem[]): string {
+  const parts: string[] = [];
+  for (const item of items) {
+    const instruction = item.instructionText || item.instruction;
+    if (instruction && instruction.trim()) parts.push(`## 我\n\n${instruction}`);
+    if (item.answer && item.answer.trim()) parts.push(`## Muse\n\n${item.answer}`);
+  }
+  return parts.length ? `${parts.join('\n\n')}\n` : '';
 }
 
 // ---------------------------------------------------------------------------
@@ -393,6 +597,7 @@ const ICON_REFRESH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
 const ICON_POWER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/></svg>';
 const ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
+const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
 export function buildPanelHtml(nonce: string, cspSource: string): string {
   return `<!DOCTYPE html>
@@ -402,6 +607,17 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
+  :root {
+    /* Answer spacing scale — tune the whole panel's rhythm here. */
+    --space-para: 8px;          /* gap after a paragraph */
+    --space-heading: 14px;      /* gap above a top-level heading */
+    --space-heading-low: 12px;  /* gap above a lower-level heading */
+    --space-heading-below: 4px; /* gap below any heading */
+    --space-block: 8px;         /* gap after a block (code) / code padding */
+    --space-list-after: 6px;    /* gap after a list */
+    --space-item: 2px;          /* gap between list items */
+    --answer-line-height: 1.55; /* answer body text (and streaming tail) */
+  }
   html, body { height: 100%; }
   body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); margin: 0; padding: 0; display: flex; flex-direction: column; line-height: 1.45; }
   header { display: flex; align-items: center; gap: 7px; padding: 7px 10px; border-bottom: 1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, rgba(128,128,128,0.25))); flex: none; }
@@ -417,7 +633,14 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .meta { padding: 4px 12px 0; color: var(--vscode-descriptionForeground); font-size: 0.85em; word-break: break-all; }
   #stream { flex: 1; overflow-y: auto; padding: 12px; }
   .convo { margin-bottom: 14px; }
-  .turn { display: flex; }
+  .turn { display: flex; position: relative; }
+  .copy-btn { position: absolute; top: 2px; z-index: 2; width: 22px; height: 22px; border-radius: 5px; border: 1px solid var(--vscode-editorHoverWidget-border, rgba(128,128,128,0.35)); background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; opacity: 0; transition: opacity 0.15s ease; }
+  .copy-btn svg { width: 12px; height: 12px; }
+  .turn:hover .copy-btn, .copy-btn:focus-visible { opacity: 0.95; }
+  .turn.user .copy-btn { left: 0; }
+  .turn.assistant .copy-btn { right: 0; }
+  .copy-btn.copied { opacity: 1; color: var(--vscode-testing-iconPassed, #3fb27f); }
+  .icon-btn.copied { color: var(--vscode-testing-iconPassed, #3fb27f); opacity: 1; }
   .turn.user { justify-content: flex-end; }
   .turn.assistant { justify-content: flex-start; margin-top: 6px; }
   .bubble { border-radius: 12px; padding: 7px 11px; max-width: 88%; white-space: pre-wrap; word-break: break-word; }
@@ -430,7 +653,9 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .receipt.active { color: var(--vscode-focusBorder); }
   .receipt.done { color: var(--vscode-testing-iconPassed, #3fb27f); }
   .receipt.failed { color: var(--vscode-errorForeground); }
-  .stream-text { white-space: pre-wrap; word-break: break-word; }
+  .stream-text { white-space: pre-wrap; word-break: break-word; line-height: var(--answer-line-height); }
+  .answer-footer { margin-top: 6px; font-size: 0.85em; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-word; }
+  #tooltip { position: fixed; z-index: 10; pointer-events: none; display: none; background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background)); color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-editorHoverWidget-border, rgba(128,128,128,0.35)); border-radius: 5px; padding: 3px 8px; font-size: 0.85em; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
   .activity { display: none; align-items: center; gap: 6px; margin-left: 5px; vertical-align: baseline; }
   .activity.on { display: inline-flex; }
   .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-focusBorder); animation: pulse 1.2s ease-in-out infinite; flex: none; }
@@ -439,12 +664,17 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .dots span:nth-child(2) { animation-delay: 0.2s; }
   .dots span:nth-child(3) { animation-delay: 0.4s; }
   @keyframes blink { 0%, 60%, 100% { opacity: 0.15; } 30% { opacity: 1; } }
-  .answer p { margin: 0 0 8px; white-space: pre-wrap; word-break: break-word; }
-  .answer h3, .answer h4, .answer h5, .answer h6 { margin: 10px 0 4px; font-size: 1.02em; }
-  .answer ul, .answer ol { margin: 0 0 8px; padding-left: 20px; }
-  .answer li { margin: 2px 0; }
+  .answer { line-height: var(--answer-line-height); }
+  .answer p { margin: 0 0 var(--space-para); white-space: pre-wrap; word-break: break-word; }
+  .answer h3 { margin: var(--space-heading) 0 var(--space-heading-below); font-size: 1.05em; }
+  .answer h4, .answer h5, .answer h6 { margin: var(--space-heading-low) 0 var(--space-heading-below); font-size: 1.02em; }
+  .answer > :first-child { margin-top: 0; }
+  .answer > :last-child { margin-bottom: 0; }
+  .answer ul, .answer ol { margin: 0 0 var(--space-list-after); padding-left: 20px; }
+  .answer ul ul, .answer ol ol, .answer ul ol, .answer ol ul { margin-bottom: 0; }
+  .answer li { margin: var(--space-item) 0; }
   .answer code { font-family: var(--vscode-editor-font-family); font-size: 0.92em; background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.18)); padding: 0 3px; border-radius: 3px; }
-  .answer pre { background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.14)); border-radius: 6px; padding: 8px 10px; overflow-x: auto; margin: 0 0 8px; }
+  .answer pre { background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.14)); border-radius: 6px; padding: var(--space-block) 10px; overflow-x: auto; margin: 0 0 var(--space-block); }
   .answer pre code { background: transparent; padding: 0; white-space: pre; }
   .empty { color: var(--vscode-descriptionForeground); padding: 8px 2px; }
   .load-error { color: var(--vscode-errorForeground); margin-bottom: 10px; }
@@ -469,6 +699,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     <span class="title">Muse Bridge</span>
     <span class="conn" id="statusText">…</span>
     <span class="spacer"></span>
+    <button class="icon-btn" id="copyAllBtn" title="Copy conversation">${ICON_COPY}</button>
     <button class="icon-btn" id="refreshBtn" title="Refresh">${ICON_REFRESH}</button>
     <button class="icon-btn" id="settingsBtn" title="Muse Bridge settings">${ICON_GEAR}</button>
     <button class="icon-btn" id="toggleBtn" title="Connect">${ICON_POWER}</button>
@@ -486,6 +717,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     </div>
     <div class="error" id="error"></div>
   </footer>
+  <div id="tooltip"></div>
 
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
@@ -544,11 +776,17 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   }
 
   // ------------------------------------------------------------------
-  // Conversation rendering is incremental: each task keeps its DOM
-  // nodes between polls and only the delta is applied. While a task is
-  // claimed, its progress text is appended suffix-only (plain text —
-  // already-rendered text is never re-parsed or re-laid-out); when the
-  // task lands, the answer is rendered once from its markdown blocks.
+  // Conversation rendering is incremental and stable: each task keeps
+  // its DOM nodes between polls (turns are keyed by task id) and only
+  // the delta is applied — a status change touches only the receipt,
+  // the activity indicator and the footer, never the answer nodes.
+  // While a task is claimed, the answer streams formatted at block
+  // level: settled blocks (blank-line terminated, pre-parsed by the
+  // host) are appended once and never touched again; only the
+  // trailing still-growing block is plain text, updated in place.
+  // When the task lands, the tail is finalised by appending the
+  // remaining parsed blocks — the streamed body is never replaced —
+  // and the result summary drops to a small footer line.
   // ------------------------------------------------------------------
   const turns = new Map();
   let noticeEl = null;
@@ -568,23 +806,122 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   }
 
   function clearTurns() {
-    for (const rec of turns.values()) rec.root.remove();
+    for (const [id, rec] of turns) {
+      rec.root.remove();
+      copyBtns.delete(id + ':user');
+      copyBtns.delete(id + ':assistant');
+    }
     turns.clear();
   }
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  function checkSvg() {
+  function svgRoot(strokeWidth) {
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('fill', 'none');
     svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '2.6');
+    svg.setAttribute('stroke-width', strokeWidth);
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', 'M4 12.5l5 5L20 6.5');
-    svg.appendChild(path);
     return svg;
+  }
+  function svgPath(d) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    return path;
+  }
+  function checkSvg() {
+    const svg = svgRoot('2.6');
+    svg.appendChild(svgPath('M4 12.5l5 5L20 6.5'));
+    return svg;
+  }
+  function copySvg() {
+    const svg = svgRoot('2');
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('x', '9');
+    rect.setAttribute('y', '9');
+    rect.setAttribute('width', '13');
+    rect.setAttribute('height', '13');
+    rect.setAttribute('rx', '2');
+    svg.appendChild(rect);
+    svg.appendChild(svgPath('M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'));
+    return svg;
+  }
+
+  // Copy buttons (per-message and the header's copy-all) register here
+  // by key so the host's 'copied' ack can flash the right one.
+  const copyBtns = new Map();
+  function flashCopied(key) {
+    const btn = copyBtns.get(key);
+    if (!btn) return;
+    if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    btn.textContent = '';
+    btn.appendChild(checkSvg());
+    btn.classList.add('copied');
+    btn._copyTimer = setTimeout(() => {
+      btn.textContent = '';
+      btn.appendChild(copySvg());
+      btn.classList.remove('copied');
+      btn._copyTimer = undefined;
+    }, 1200);
+  }
+
+  // --- hover timestamps: one shared custom tooltip element that
+  // follows the hovered bubble (instant, theme-styled; the native
+  // title attribute's delay and styling were too inconsistent). ---
+  const tooltip = document.getElementById('tooltip');
+  let tipTarget = null;
+  function hideTooltip() {
+    tooltip.style.display = 'none';
+    tipTarget = null;
+  }
+  function showTooltip(target) {
+    const text = target.dataset ? target.dataset.tip : '';
+    if (!text) { hideTooltip(); return; }
+    tipTarget = target;
+    tooltip.textContent = text;
+    tooltip.style.display = 'block';
+    const r = target.getBoundingClientRect();
+    const tw = tooltip.offsetWidth;
+    const th = tooltip.offsetHeight;
+    let left = Math.min(r.left, window.innerWidth - tw - 8);
+    if (left < 4) left = 4;
+    let top = r.top - th - 6;
+    if (top < 4) top = r.bottom + 6;
+    tooltip.style.left = left + 'px';
+    tooltip.style.top = top + 'px';
+  }
+  stream.addEventListener('mouseover', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (t === tipTarget) return;
+    if (t) showTooltip(t);
+    else hideTooltip();
+  });
+  stream.addEventListener('mouseleave', hideTooltip);
+  stream.addEventListener('scroll', hideTooltip);
+
+  function setTip(rec, key, node, text) {
+    if (rec[key] === text) return;
+    rec[key] = text;
+    if (text) node.dataset.tip = text;
+    else delete node.dataset.tip;
+    if (tipTarget === node) {
+      if (text) showTooltip(node);
+      else hideTooltip();
+    }
+  }
+
+  // Mirror of planBlockAppend in the host's panelView.ts.
+  function planBlockAppend(renderedCount, nextCount) {
+    if (nextCount < renderedCount) return { reset: true, appendFrom: 0 };
+    return { reset: false, appendFrom: renderedCount };
+  }
+
+  function resetStream(rec) {
+    rec.settledBox.textContent = '';
+    rec.tailEl.textContent = '';
+    rec.settledCount = 0;
+    rec.tailText = '';
   }
 
   function createTurn(t) {
@@ -603,8 +940,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 
     const assistantTurn = el('div', 'turn assistant');
     const bubble = el('div', 'bubble assistant-bubble');
-    const streamText = el('div', 'stream-text');
-    const answerBox = el('div', 'answer');
+    const settledBox = el('div', 'answer');
+    const tailEl = el('div', 'stream-text');
+    tailEl.style.display = 'none';
+    const footerEl = el('div', 'answer-footer');
+    footerEl.style.display = 'none';
     const activity = el('span', 'activity');
     activity.appendChild(el('span', 'pulse-dot'));
     const dots = el('span', 'dots');
@@ -612,17 +952,40 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     dots.appendChild(el('span', '', '.'));
     dots.appendChild(el('span', '', '.'));
     activity.appendChild(dots);
-    bubble.appendChild(streamText);
-    bubble.appendChild(answerBox);
+    bubble.appendChild(settledBox);
+    bubble.appendChild(tailEl);
+    bubble.appendChild(footerEl);
     bubble.appendChild(activity);
     assistantTurn.appendChild(bubble);
     root.appendChild(assistantTurn);
 
-    return {
+    const userCopyBtn = el('button', 'copy-btn');
+    userCopyBtn.title = 'Copy message';
+    userCopyBtn.appendChild(copySvg());
+    userTurn.appendChild(userCopyBtn);
+    const assistantCopyBtn = el('button', 'copy-btn');
+    assistantCopyBtn.title = 'Copy answer';
+    assistantCopyBtn.appendChild(copySvg());
+    assistantTurn.appendChild(assistantCopyBtn);
+
+    const rec = {
       root, userBubble, receipt, checks, receiptLabel,
-      assistantTurn, streamText, answerBox, activity,
-      instruction: t.instruction, status: '', rendered: '', mode: 'none',
+      assistantTurn, bubble, settledBox, tailEl, footerEl, activity,
+      instruction: t.instruction, status: '', mode: 'none',
+      settledCount: 0, tailText: '', userTip: '', assistantTip: '',
+      copyUserText: '', copyAssistantText: '',
     };
+    // Copy buttons live in the turn containers, outside the
+    // answer/stream nodes, so streaming reconciliation never sees them.
+    copyBtns.set(t.id + ':user', userCopyBtn);
+    copyBtns.set(t.id + ':assistant', assistantCopyBtn);
+    userCopyBtn.addEventListener('click', () => {
+      if (rec.copyUserText) vscode.postMessage({ type: 'copy', key: t.id + ':user', text: rec.copyUserText });
+    });
+    assistantCopyBtn.addEventListener('click', () => {
+      if (rec.copyAssistantText) vscode.postMessage({ type: 'copy', key: t.id + ':assistant', text: rec.copyAssistantText });
+    });
+    return rec;
   }
 
   function updateReceipt(rec, t) {
@@ -633,17 +996,15 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     rec.receiptLabel.textContent = r.label;
   }
 
-  function suffixOf(rendered, next) {
-    if (next === rendered) return '';
-    if (next.indexOf(rendered) === 0) return next.slice(rendered.length);
-    return null;
-  }
-
   function updateTurn(rec, t) {
     if (rec.instruction !== t.instruction) {
       rec.userBubble.textContent = t.instruction;
       rec.instruction = t.instruction;
     }
+    rec.copyUserText = t.instructionText || t.instruction || '';
+    rec.copyAssistantText = t.answer || '';
+    setTip(rec, 'userTip', rec.userBubble, t.userTooltip || '');
+    setTip(rec, 'assistantTip', rec.bubble, t.assistantTooltip || '');
     if (rec.status !== t.status) {
       rec.status = t.status;
       updateReceipt(rec, t);
@@ -653,39 +1014,62 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       rec.activity.className = 'activity on';
       if (rec.mode !== 'streaming') {
         rec.mode = 'streaming';
-        rec.rendered = '';
-        rec.streamText.textContent = '';
-        rec.answerBox.textContent = '';
-        rec.answerBox.style.display = 'none';
-        rec.streamText.style.display = '';
+        resetStream(rec);
       }
-      const next = t.answer || '';
-      const suffix = suffixOf(rec.rendered, next);
-      if (suffix === null) {
-        rec.streamText.textContent = next;
-      } else if (suffix) {
-        rec.streamText.appendChild(document.createTextNode(suffix));
+      // Formatted streaming: append the newly settled blocks once;
+      // blocks already on screen are never touched again.
+      const blocks = t.streamSettledBlocks || [];
+      const plan = planBlockAppend(rec.settledCount, blocks.length);
+      if (plan.reset) {
+        rec.settledBox.textContent = '';
+        rec.settledCount = 0;
       }
-      rec.rendered = next;
+      if (plan.appendFrom < blocks.length) {
+        renderBlocks(rec.settledBox, blocks.slice(plan.appendFrom));
+      }
+      rec.settledCount = blocks.length;
+      // The still-growing tail block is the only plain-text part.
+      const tail = t.streamTail || '';
+      if (tail !== rec.tailText) {
+        rec.tailEl.textContent = tail;
+        rec.tailText = tail;
+      }
+      rec.tailEl.style.display = tail ? '' : 'none';
     } else if (t.status === 'done' || t.status === 'failed') {
       rec.activity.className = 'activity';
-      const hasAnswer = (t.answerBlocks && t.answerBlocks.length) || t.answer;
-      rec.assistantTurn.style.display = hasAnswer ? '' : 'none';
       if (rec.mode !== 'final') {
         rec.mode = 'final';
-        rec.streamText.textContent = '';
-        rec.streamText.style.display = 'none';
-        rec.answerBox.style.display = '';
-        rec.answerBox.textContent = '';
-        if (t.answerBlocks && t.answerBlocks.length) renderBlocks(rec.answerBox, t.answerBlocks);
-        else if (t.answer) rec.answerBox.appendChild(el('p', '', t.answer));
+        // Finalise in place: the streamed settled blocks are a prefix
+        // of the final parse, so only the remainder is appended and
+        // the tail is cleared — the body the user watched is kept.
+        const blocks = t.answerBlocks || [];
+        const plan = planBlockAppend(rec.settledCount, blocks.length);
+        if (plan.reset) rec.settledBox.textContent = '';
+        const from = plan.reset ? 0 : plan.appendFrom;
+        if (from < blocks.length) {
+          renderBlocks(rec.settledBox, blocks.slice(from));
+        } else if (!blocks.length && t.answer) {
+          rec.settledBox.appendChild(el('p', '', t.answer));
+        }
+        rec.settledCount = blocks.length;
+        rec.tailEl.textContent = '';
+        rec.tailText = '';
+        rec.tailEl.style.display = 'none';
+        const footer = t.answerFooter || '';
+        rec.footerEl.textContent = footer;
+        rec.footerEl.style.display = footer ? '' : 'none';
+        rec.assistantTurn.style.display = (blocks.length || t.answer || footer) ? '' : 'none';
       }
     } else {
       // queued (or unknown): nothing to show but the receipt yet.
       rec.activity.className = 'activity';
       rec.assistantTurn.style.display = 'none';
-      rec.mode = 'none';
-      rec.rendered = '';
+      if (rec.mode !== 'none') {
+        rec.mode = 'none';
+        resetStream(rec);
+        rec.footerEl.textContent = '';
+        rec.footerEl.style.display = 'none';
+      }
     }
   }
 
@@ -731,6 +1115,9 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         if (!seen.has(id)) {
           rec.root.remove();
           turns.delete(id);
+          copyBtns.delete(id + ':user');
+          copyBtns.delete(id + ':assistant');
+          if (tipTarget && !document.contains(tipTarget)) hideTooltip();
         }
       }
     }
@@ -750,6 +1137,12 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     sendBtn.disabled = true;
     vscode.postMessage({ type: 'send', instruction });
   }
+
+  const copyAllBtn = document.getElementById('copyAllBtn');
+  copyBtns.set('all', copyAllBtn);
+  copyAllBtn.addEventListener('click', () => {
+    vscode.postMessage({ type: 'copyAll' });
+  });
 
   sendBtn.addEventListener('click', send);
   textarea.addEventListener('keydown', (e) => {
@@ -775,6 +1168,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     if (msg.type === 'state') render(msg);
     else if (msg.type === 'sent') { textarea.value = ''; autoGrow(); sending = false; sendBtn.disabled = !configured; }
     else if (msg.type === 'sendError') { errorBox.textContent = msg.error; sending = false; sendBtn.disabled = !configured; }
+    else if (msg.type === 'copied') flashCopied(msg.key);
+    else if (msg.type === 'copyError') { errorBox.textContent = msg.error || 'Copy failed'; }
   });
 
   vscode.postMessage({ type: 'refresh' });

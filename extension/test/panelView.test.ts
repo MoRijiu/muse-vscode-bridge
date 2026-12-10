@@ -5,19 +5,27 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   appendSuffix,
+  buildConversationMarkdown,
   buildPanelHtml,
+  completionFooter,
   composerKeyAction,
   connStateLabel,
   displayAnswer,
   escapeHtml,
+  formatTimestamp,
   hasInProgressTask,
   isNearBottom,
   parseInline,
   parseMarkdownLite,
+  planBlockAppend,
   pollIntervalMs,
+  prepareStreamRender,
   prepareTaskItems,
   receiptForStatus,
+  receiveTimeTooltip,
   resolveRelayUrl,
+  sendTimeTooltip,
+  splitStreamText,
   toConversationOrder,
   DEFAULT_RELAY_URL,
   POLL_FAST_MS,
@@ -76,8 +84,18 @@ test('prepareTaskItems streams progress while claimed, summary when done', () =>
   const [done] = prepareTaskItems([
     { id: 'd1', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z', progress: 'partial…', result: { summary: 'all finished' } },
   ]);
-  assert.equal(done.answerSource, 'summary');
-  assert.equal(done.answer, 'all finished');
+  // Completion keeps the streamed body; the summary moves to the footer.
+  assert.equal(done.answerSource, 'progress');
+  assert.equal(done.answer, 'partial…');
+  assert.equal(done.answerFooter, '完成 · all finished');
+
+  // A done task that never streamed shows its summary as the body.
+  const [doneSummaryOnly] = prepareTaskItems([
+    { id: 'd3', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z', result: { summary: 'quick answer' } },
+  ]);
+  assert.equal(doneSummaryOnly.answerSource, 'summary');
+  assert.equal(doneSummaryOnly.answer, 'quick answer');
+  assert.equal(doneSummaryOnly.answerFooter, '');
 
   // A done task without a summary falls back to its accumulated progress.
   const [doneNoSummary] = prepareTaskItems([
@@ -94,12 +112,135 @@ test('prepareTaskItems streams progress while claimed, summary when done', () =>
   assert.deepEqual(queued.answerBlocks, []);
 });
 
-test('displayAnswer picks summary, then progress, only in the right states', () => {
-  assert.deepEqual(displayAnswer('done', 'sum', 'prog'), { source: 'summary', text: 'sum' });
+test('displayAnswer keeps the streamed body at completion; summary is body only when nothing streamed', () => {
+  assert.deepEqual(displayAnswer('done', 'sum', 'prog'), { source: 'progress', text: 'prog' });
+  assert.deepEqual(displayAnswer('failed', 'sum', 'prog'), { source: 'progress', text: 'prog' });
+  assert.deepEqual(displayAnswer('done', 'sum', ''), { source: 'summary', text: 'sum' });
   assert.deepEqual(displayAnswer('failed', '', 'prog'), { source: 'progress', text: 'prog' });
+  assert.deepEqual(displayAnswer('done', '', ''), { source: 'none', text: '' });
   assert.deepEqual(displayAnswer('claimed', 'sum', 'prog'), { source: 'progress', text: 'prog' });
   assert.deepEqual(displayAnswer('claimed', '', ''), { source: 'none', text: '' });
   assert.deepEqual(displayAnswer('queued', '', 'prog'), { source: 'none', text: '' });
+});
+
+test('completionFooter carries the summary only when the streamed body is kept', () => {
+  assert.equal(completionFooter('done', 'all finished', 'the long body'), '完成 · all finished');
+  assert.equal(completionFooter('failed', 'boom reason', 'partial body'), '失败 · boom reason');
+  assert.equal(completionFooter('done', 'sum', ''), '', 'no stream → summary is the body, no footer');
+  assert.equal(completionFooter('done', '', 'body'), '', 'no summary → no footer');
+  assert.equal(completionFooter('done', 'same', 'same'), '', 'summary adds nothing over the body');
+  assert.equal(completionFooter('claimed', 'sum', 'prog'), '', 'not finished yet');
+  assert.equal(completionFooter('queued', 'sum', 'prog'), '');
+});
+
+test('splitStreamText settles everything up to the last blank-line boundary', () => {
+  assert.deepEqual(splitStreamText(''), { settled: '', tail: '' });
+  assert.deepEqual(splitStreamText('growing'), { settled: '', tail: 'growing' });
+  // A lone trailing newline does not settle a paragraph.
+  assert.deepEqual(splitStreamText('para\n'), { settled: '', tail: 'para\n' });
+  assert.deepEqual(splitStreamText('para\n\n'), { settled: 'para\n\n', tail: '' });
+  assert.deepEqual(splitStreamText('one\n\ntwo\n\nthree grow'), {
+    settled: 'one\n\ntwo\n\n',
+    tail: 'three grow',
+  });
+  assert.deepEqual(splitStreamText('one\r\n\r\ntwo'), { settled: 'one\n\n', tail: 'two' });
+});
+
+test('splitStreamText never treats blank lines inside a code fence as boundaries', () => {
+  const open = '```ts\nconst a = 1;\n\nconst b = 2;';
+  assert.deepEqual(splitStreamText(open), { settled: '', tail: open });
+  const closed = 'intro\n\n```\nx\n```\n\ntail';
+  assert.deepEqual(splitStreamText(closed), {
+    settled: 'intro\n\n```\nx\n```\n\n',
+    tail: 'tail',
+  });
+});
+
+test('prepareStreamRender settled blocks are a prefix of the final parse', () => {
+  const full = '## Head\n\npara one\n\n- a\n- b\n\ntail growing';
+  const { settledBlocks, tail } = prepareStreamRender(full);
+  assert.equal(tail, 'tail growing');
+  assert.equal(settledBlocks.length, 3);
+  assert.deepEqual(settledBlocks, parseMarkdownLite(full).slice(0, 3));
+
+  // Growth simulation: as chunks land, settled blocks only ever extend.
+  const steps = ['section one', 'section one\n\nsection two', 'section one\n\nsection two\n\nsection three'];
+  let prev: ReturnType<typeof prepareStreamRender>['settledBlocks'] = [];
+  for (const step of steps) {
+    const now = prepareStreamRender(step).settledBlocks;
+    assert.deepEqual(now.slice(0, prev.length), prev);
+    prev = now;
+  }
+});
+
+test('planBlockAppend appends only new blocks and resets on shrink', () => {
+  assert.deepEqual(planBlockAppend(0, 0), { reset: false, appendFrom: 0 });
+  assert.deepEqual(planBlockAppend(0, 3), { reset: false, appendFrom: 0 });
+  assert.deepEqual(planBlockAppend(2, 3), { reset: false, appendFrom: 2 });
+  assert.deepEqual(planBlockAppend(3, 3), { reset: false, appendFrom: 3 });
+  assert.deepEqual(planBlockAppend(3, 2), { reset: true, appendFrom: 0 });
+});
+
+test('prepareTaskItems exposes settled blocks and tail while claimed', () => {
+  const [item] = prepareTaskItems([
+    {
+      id: 's1', instruction: 'work', status: 'claimed', created_at: '2026-12-10T01:00:00Z',
+      progress: '## Plan\n\nfirst section\n\nsecond sect', result: null,
+    },
+  ]);
+  assert.equal(item.streamTail, 'second sect');
+  assert.equal(item.streamSettledBlocks.length, 2);
+  assert.deepEqual(item.streamSettledBlocks, item.answerBlocks.slice(0, 2));
+
+  const [queued] = prepareTaskItems([
+    { id: 's2', instruction: 'work', status: 'queued', created_at: '2026-12-10T01:00:00Z', progress: 'x\n\ny', result: null },
+  ]);
+  assert.deepEqual(queued.streamSettledBlocks, []);
+  assert.equal(queued.streamTail, '');
+});
+
+test('formatTimestamp renders local YYYY-MM-DD HH:mm:ss and tolerates junk', () => {
+  // Built from local components so the expectation holds in any TZ.
+  const iso = new Date(2026, 11, 10, 9, 5, 3).toISOString();
+  assert.equal(formatTimestamp(iso), '2026-12-10 09:05:03');
+  const iso2 = new Date(2026, 0, 2, 23, 59, 58).toISOString();
+  assert.equal(formatTimestamp(iso2), '2026-01-02 23:59:58');
+  assert.equal(formatTimestamp(''), '');
+  assert.equal(formatTimestamp('not a date'), '');
+});
+
+test('bubble tooltips compose send / read / finish times per status', () => {
+  const created = new Date(2026, 11, 10, 9, 0, 0).toISOString();
+  const claimed = new Date(2026, 11, 10, 9, 0, 20).toISOString();
+  const updated = new Date(2026, 11, 10, 9, 2, 45).toISOString();
+  assert.equal(sendTimeTooltip(created), '发送时间：2026-12-10 09:00:00');
+  assert.equal(sendTimeTooltip(''), '');
+  // Still working → the read (claimed) time, not a finish time.
+  assert.equal(receiveTimeTooltip('claimed', claimed, updated), '已读时间：2026-12-10 09:00:20');
+  // Finished → completion time from updated_at.
+  assert.equal(receiveTimeTooltip('done', claimed, updated), '完成时间：2026-12-10 09:02:45');
+  assert.equal(receiveTimeTooltip('failed', claimed, updated), '完成时间：2026-12-10 09:02:45');
+  // Queued / missing data → no tooltip.
+  assert.equal(receiveTimeTooltip('queued', '', updated), '');
+  assert.equal(receiveTimeTooltip('claimed', '', updated), '');
+  assert.equal(receiveTimeTooltip('done', claimed, ''), '');
+});
+
+test('prepareTaskItems attaches timestamps and hover tooltips', () => {
+  const created = new Date(2026, 11, 10, 9, 0, 0).toISOString();
+  const claimed = new Date(2026, 11, 10, 9, 0, 20).toISOString();
+  const updated = new Date(2026, 11, 10, 9, 2, 45).toISOString();
+  const [item] = prepareTaskItems([
+    {
+      id: 'h1', instruction: 'work', status: 'done', created_at: created,
+      claimed_at: claimed, updated_at: updated, progress: 'body', result: { summary: 'ok' },
+    },
+  ]);
+  assert.equal(item.createdAt, created);
+  assert.equal(item.claimedAt, claimed);
+  assert.equal(item.updatedAt, updated);
+  assert.equal(item.userTooltip, '发送时间：2026-12-10 09:00:00');
+  assert.equal(item.assistantTooltip, '完成时间：2026-12-10 09:02:45');
 });
 
 test('parseInline splits bold and code spans, keeps unmatched markers literal', () => {
@@ -285,9 +426,73 @@ test('buildPanelHtml has chat bubbles, receipts and the settings gear', () => {
   assert.ok(html.includes('id="settingsBtn"'), 'settings gear button');
   assert.ok(html.includes('openSettings'), 'gear button posts to the host');
   assert.ok(html.includes('Enter 发送 · Shift+Enter 换行'), 'composer key hint');
-  assert.ok(html.includes('stream-text'), 'append-only streaming text node');
-  assert.ok(html.includes('suffixOf'), 'webview appends only the new suffix');
+  assert.ok(html.includes('stream-text'), 'streaming tail text node');
+  assert.ok(html.includes('planBlockAppend'), 'webview appends settled blocks per the block plan');
+  assert.ok(html.includes('streamSettledBlocks'), 'webview consumes the host stream plan');
   assert.ok(html.includes('Relay: '), 'header meta shows the configured relay');
+});
+
+test('buildPanelHtml has hover timestamp tooltips on the bubbles', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes('id="tooltip"'), 'shared custom tooltip element');
+  assert.ok(html.includes('data-tip'), 'bubbles carry tooltip text in data-tip');
+  assert.ok(html.includes('userTooltip'), 'user bubble tooltip is wired');
+  assert.ok(html.includes('assistantTooltip'), 'assistant bubble tooltip is wired');
+});
+
+test('buildPanelHtml carries the answer spacing scale as custom properties', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  for (const prop of ['--space-para: 8px', '--space-heading: 14px', '--space-heading-low: 12px',
+    '--space-heading-below: 4px', '--space-block: 8px', '--space-list-after: 6px',
+    '--space-item: 2px', '--answer-line-height: 1.55']) {
+    assert.ok(html.includes(prop), `spacing token ${prop}`);
+  }
+  assert.match(html, /\.answer \{[^}]*line-height: var\(--answer-line-height\)/);
+  assert.match(html, /\.stream-text \{[^}]*line-height: var\(--answer-line-height\)/,
+    'streaming tail shares the answer line-height so conversion does not jump');
+  assert.match(html, /\.answer > :first-child \{[^}]*margin-top: 0/,
+    'a heading as first block gets no top gap');
+  assert.match(html, /\.answer > :last-child \{[^}]*margin-bottom: 0/,
+    'no gap after the last block');
+});
+
+test('buildPanelHtml has per-message and whole-conversation copy controls', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes('id="copyAllBtn"'), 'header copy-all button');
+  assert.ok(html.includes('copyAll'), 'copy-all posts to the host');
+  assert.ok(html.includes('copy-btn'), 'per-message copy button style');
+  assert.ok(html.includes("type: 'copy'"), 'per-message copy posts text + key to the host');
+  assert.ok(html.includes('flashCopied'), 'copied ack flashes the button');
+  assert.ok(!html.includes('clipboard'), 'webview never touches the clipboard itself');
+});
+
+test('buildConversationMarkdown exports alternating sections and skips empty content', () => {
+  const items = prepareTaskItems([
+    { id: 'n', instruction: 'second ask', status: 'done', created_at: '2026-12-10T02:00:00Z', progress: 'second answer', result: { summary: 's2' } },
+    { id: 'o', instruction: 'first ask', status: 'done', created_at: '2026-12-10T01:00:00Z', progress: 'first answer', result: { summary: 's1' } },
+    { id: 'q', instruction: 'pending ask', status: 'queued', created_at: '2026-12-10T03:00:00Z' },
+    { id: 'e', instruction: '', status: 'done', created_at: '2026-12-10T04:00:00Z', result: null },
+  ]);
+  const md = buildConversationMarkdown(toConversationOrder(items));
+  assert.equal(
+    md,
+    '## 我\n\nfirst ask\n\n## Muse\n\nfirst answer\n\n' +
+    '## 我\n\nsecond ask\n\n## Muse\n\nsecond answer\n\n' +
+    '## 我\n\npending ask\n',
+  );
+  assert.equal(buildConversationMarkdown([]), '');
+  assert.equal(buildConversationMarkdown(prepareTaskItems([
+    { id: 'e', instruction: '', status: 'done', created_at: '2026-12-10T04:00:00Z', result: null },
+  ])), '');
+});
+
+test('prepareTaskItems keeps the full instruction for copying', () => {
+  const long = 'x'.repeat(500);
+  const [item] = prepareTaskItems([
+    { id: 'c1', instruction: long, status: 'queued', created_at: '2026-12-10T01:00:00Z' },
+  ]);
+  assert.ok(item.instruction.length <= 201, 'display preview stays capped');
+  assert.equal(item.instructionText, long, 'copy source is uncapped');
 });
 
 test('buildPanelHtml has the conversation layout: stream, composer, chip', () => {
