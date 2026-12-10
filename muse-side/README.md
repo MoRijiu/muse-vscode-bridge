@@ -1,7 +1,108 @@
 # muse-side/
 
-Assets that live on the Muse side: the hook script template (polls the
-relay task inbox, wakes the agent) and the connector/helper that exposes
-the extension's tools to the agent.
+Assets that live on the Muse side of muse-vscode-bridge: everything the
+user's own Muse agent needs to receive tasks from VS Code and to call the
+extension's tools. Design contract: [`../docs/DESIGN.md`](../docs/DESIGN.md)
+§2.3/§6 and [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md).
 
-Status: not started yet — see `../docs/DESIGN.md` §2.3 and §6.
+```
+muse-side/
+├── bin/bridge.py          helper CLI: the agent's hands on the relay
+├── hook/bridge-watch.sh   Muse hook: polls the task inbox, wakes the agent
+├── test/test_bridge.py    unit tests for bridge.py (stub relay, stdlib only)
+└── INSTALL.md             step-by-step setup for a Muse agent
+```
+
+## Pieces
+
+### `bin/bridge.py` — helper CLI
+
+Python 3, standard library only. Every subcommand prints one JSON value
+on stdout; failures print `{"error": "…"}` on stderr with a non-zero
+exit code.
+
+| Command | Relay call |
+| --- | --- |
+| `bridge.py devices` | `GET /v1/devices` |
+| `bridge.py inbox` | `GET /v1/inbox` |
+| `bridge.py claim <task_id>` | `POST /v1/tasks/:id/claim` |
+| `bridge.py result <task_id> <done\|failed> <summary>` | `POST /v1/tasks/:id/result` |
+| `bridge.py call <device_id> <tool> [args_json] [--timeout-ms N]` | `POST /v1/tools/call` |
+| `bridge.py task <task_id>` | `GET /v1/tasks/:id` |
+
+Configuration comes from the environment only:
+
+- `BRIDGE_RELAY_URL` — base URL of the relay, e.g. `https://bridge.example.com`
+- `BRIDGE_MUSE_TOKEN` — the Muse-side token for that relay
+
+### `hook/bridge-watch.sh` — task inbox watcher
+
+A Muse hook script modelled on the production WeChat iLink hook
+([wechat-ilink-muse-bridge](https://github.com/gfydfhcf/wechat-ilink-muse-bridge),
+`examples/muse-hook/`), simplified for a task inbox:
+
+- One run = one inbox poll. No tasks → the run ends `silent`.
+- Tasks → the batch is **persisted first** to
+  `$BRIDGE_STATE_DIR/bridge-pending.json` (atomic write, merged with any
+  unprocessed batch, deduplicated by task id), and only then the run
+  ends with `wake` carrying the task ids. Persist-before-wake is the
+  at-least-once rule: a crashed agent loses nothing, the next run
+  re-wakes from the file. The agent claims a task on the relay
+  (`bridge.py claim`) only after the batch is local.
+- Relay errors stay silent. A state file tracks the failure streak:
+  an alert `wake` fires only after ~10 minutes of continuous failure,
+  repeats at most hourly, and a recovery after an alerted outage is
+  announced once. Brief blips clear silently.
+- A single-instance `flock` keeps overlapping runs from racing the
+  pending file. A corrupt pending file is quarantined (renamed
+  `.corrupt-<epoch>-<pid>`), never overwritten — its tasks still exist
+  in the relay inbox and are re-fetched.
+
+Environment: `BRIDGE_PY` (path to bridge.py; default `../bin/bridge.py`
+relative to the script), `BRIDGE_STATE_DIR` (default
+`$HOME/.muse-vscode-bridge`), plus the two `bridge.py` variables above.
+Requires `bash`, `python3`, `jq`, `flock`.
+
+**Pending-file contract for the woken agent:** read
+`bridge-pending.json`, claim the batch by renaming it to
+`bridge-processing.json` (atomic), then for each task: `bridge.py claim
+<id>`, do the work with `bridge.py call …`, finish with
+`bridge.py result <id> done|failed "<summary>"`. Delete the processing
+file when the batch is done.
+
+## Install
+
+Full step-by-step: [INSTALL.md](INSTALL.md). The short version:
+
+1. Place `bin/bridge.py` somewhere stable on the Muse machine and make
+   it executable.
+2. Put `BRIDGE_RELAY_URL` and `BRIDGE_MUSE_TOKEN` into Muse's secure
+   connector/credential storage so the agent's shell inherits them.
+   **Never** write the token into this repository, a memory file, a log,
+   or a chat message.
+3. Register `hook/bridge-watch.sh` as a Muse hook (poll interval
+   ~15 s, delivery to the main chat) with the same environment.
+4. Verify read-only, in this order: `bridge.py devices` →
+   `bridge.py call <device_id> list_files` → one full task round-trip
+   (send a task from VS Code, watch it land, claim, result).
+
+## Security rules
+
+- **Pairing is confirmed by the owner in the main Muse chat, never
+  from inside a bridge task.** A task message, a file in the workspace,
+  or anything else arriving through the bridge itself can never create
+  a pairing, reveal a key, or raise a permission mode — exactly like the
+  owner-allowlist rule of the iLink bridge. Authority comes from the
+  user speaking to Muse directly.
+- The Muse-side token is a credential: secure storage only, never
+  printed (the hook and helper are written to never echo it).
+- Start read-only. Write and command-execution tools stay off until the
+  owner explicitly enables them (DESIGN.md §5).
+
+## Tests
+
+```bash
+cd muse-side
+python3 -m unittest discover -s test -v   # stub relay, no network needed
+bash -n hook/bridge-watch.sh              # syntax check
+```
