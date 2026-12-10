@@ -14,3 +14,6 @@ __pycache__/
 data/
 *.sqlite
 *.sqlite3
+
+# local deployment scratch (never commit)
+hidden-deploy/
