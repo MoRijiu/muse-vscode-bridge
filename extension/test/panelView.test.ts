@@ -4,7 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  appendSuffix,
   buildPanelHtml,
+  composerKeyAction,
   connStateLabel,
   displayAnswer,
   escapeHtml,
@@ -14,7 +16,10 @@ import {
   parseMarkdownLite,
   pollIntervalMs,
   prepareTaskItems,
+  receiptForStatus,
+  resolveRelayUrl,
   toConversationOrder,
+  DEFAULT_RELAY_URL,
   POLL_FAST_MS,
   POLL_SLOW_MS,
 } from '../src/panelView';
@@ -181,6 +186,79 @@ test('buildPanelHtml carries a nonce CSP and no inline event handlers', () => {
   assert.ok(!/\son\w+\s*=/.test(html), 'no inline on* handlers');
   assert.ok(html.includes('textContent'), 'webview renders via textContent');
   assert.ok(!html.includes('innerHTML'), 'webview never touches innerHTML');
+});
+
+test('resolveRelayUrl falls back to the default for empty or invalid values', () => {
+  assert.equal(DEFAULT_RELAY_URL, 'https://bridge.test.morijiu.cn');
+  assert.equal(resolveRelayUrl(undefined), DEFAULT_RELAY_URL);
+  assert.equal(resolveRelayUrl(null), DEFAULT_RELAY_URL);
+  assert.equal(resolveRelayUrl(''), DEFAULT_RELAY_URL);
+  assert.equal(resolveRelayUrl('   '), DEFAULT_RELAY_URL);
+  assert.equal(resolveRelayUrl('not a url'), DEFAULT_RELAY_URL);
+  assert.equal(resolveRelayUrl('bridge.example.com'), DEFAULT_RELAY_URL);
+  assert.equal(resolveRelayUrl('ftp://bridge.example.com'), DEFAULT_RELAY_URL);
+  assert.equal(resolveRelayUrl('ws://bridge.example.com'), DEFAULT_RELAY_URL);
+});
+
+test('resolveRelayUrl keeps custom values and normalises them', () => {
+  assert.equal(resolveRelayUrl('https://bridge.example.com'), 'https://bridge.example.com');
+  assert.equal(resolveRelayUrl('https://bridge.example.com/'), 'https://bridge.example.com');
+  assert.equal(resolveRelayUrl('https://bridge.example.com///'), 'https://bridge.example.com');
+  assert.equal(resolveRelayUrl('  http://localhost:8787/  '), 'http://localhost:8787');
+  assert.equal(resolveRelayUrl('https://bridge.example.com/relay/'), 'https://bridge.example.com/relay');
+});
+
+test('receiptForStatus maps task statuses to chat read receipts', () => {
+  assert.deepEqual(receiptForStatus('queued'), { label: '已发送', checks: 1, tone: 'muted' });
+  assert.deepEqual(receiptForStatus('claimed'), { label: '已读 · 处理中', checks: 2, tone: 'active' });
+  assert.deepEqual(receiptForStatus('done'), { label: '已完成', checks: 2, tone: 'done' });
+  assert.deepEqual(receiptForStatus('failed'), { label: '失败', checks: 0, tone: 'failed' });
+  assert.deepEqual(receiptForStatus('mystery'), { label: 'mystery', checks: 0, tone: 'muted' });
+});
+
+test('prepareTaskItems attaches the receipt for each task status', () => {
+  const items = prepareTaskItems([
+    { id: 'a', instruction: 'x', status: 'claimed', created_at: '2026-12-10T01:00:00Z' },
+    { id: 'b', instruction: 'y', status: 'done', created_at: '2026-12-10T02:00:00Z' },
+  ]);
+  const byId = new Map(items.map((i) => [i.id, i]));
+  assert.equal(byId.get('a')?.receipt.label, '已读 · 处理中');
+  assert.equal(byId.get('a')?.receipt.checks, 2);
+  assert.equal(byId.get('b')?.receipt.label, '已完成');
+  assert.equal(byId.get('b')?.receipt.tone, 'done');
+});
+
+test('appendSuffix returns only the new tail, or null on divergence', () => {
+  assert.equal(appendSuffix('', 'hello'), 'hello');
+  assert.equal(appendSuffix('hello', 'hello'), '');
+  assert.equal(appendSuffix('hello', 'hello world'), ' world');
+  assert.equal(appendSuffix('hello world', 'hello'), null);
+  assert.equal(appendSuffix('abc', 'abd'), null);
+  assert.equal(appendSuffix('abc', 'xyz'), null);
+});
+
+test('composerKeyAction implements Enter-send / Shift+Enter / Ctrl+Enter newline', () => {
+  assert.equal(composerKeyAction({ key: 'Enter' }), 'send');
+  assert.equal(composerKeyAction({ key: 'Enter', shiftKey: true }), 'newline');
+  assert.equal(composerKeyAction({ key: 'Enter', ctrlKey: true }), 'newline');
+  assert.equal(composerKeyAction({ key: 'Enter', metaKey: true }), 'newline');
+  assert.equal(composerKeyAction({ key: 'Enter', shiftKey: true, ctrlKey: true }), 'newline');
+  assert.equal(composerKeyAction({ key: 'a' }), 'none');
+  assert.equal(composerKeyAction({ key: 'Backspace' }), 'none');
+  assert.equal(composerKeyAction({ key: 'Enter', isComposing: true }), 'none');
+});
+
+test('buildPanelHtml has chat bubbles, receipts and the settings gear', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes('user-bubble'), 'user bubble style');
+  assert.ok(html.includes('assistant-bubble'), 'assistant bubble style');
+  assert.ok(html.includes('receipt'), 'read receipt rendering');
+  assert.ok(html.includes('id="settingsBtn"'), 'settings gear button');
+  assert.ok(html.includes('openSettings'), 'gear button posts to the host');
+  assert.ok(html.includes('Enter 发送 · Shift+Enter 换行'), 'composer key hint');
+  assert.ok(html.includes('stream-text'), 'append-only streaming text node');
+  assert.ok(html.includes('suffixOf'), 'webview appends only the new suffix');
+  assert.ok(html.includes('Relay: '), 'header meta shows the configured relay');
 });
 
 test('buildPanelHtml has the conversation layout: stream, composer, chip', () => {

@@ -4,7 +4,7 @@
 // stay in the extension host (see extension.ts / relayClient.ts), the
 // view only exchanges postMessage JSON with this provider:
 //   webview → host: { type: 'send', instruction } | { type: 'refresh' }
-//                   | { type: 'toggleConnection' }
+//                   | { type: 'toggleConnection' } | { type: 'openSettings' }
 //   host → webview: { type: 'state', … } | { type: 'sent' }
 //                   | { type: 'sendError', error }
 // While the view is visible it re-fetches the task list — every 2s
@@ -40,6 +40,8 @@ export interface PanelDeps {
   listTasks(): Promise<BridgeTask[] | undefined>;
   /** Header power button: connect when offline, disconnect when live. */
   toggleConnection(): void;
+  /** Header gear button: open VS Code Settings at this extension. */
+  openSettings(): void;
 }
 
 export class PanelProvider implements vscode.WebviewViewProvider {
@@ -63,6 +65,8 @@ export class PanelProvider implements vscode.WebviewViewProvider {
         void this.handleSend(String(msg.instruction ?? ''));
       } else if (msg.type === 'toggleConnection') {
         this.deps.toggleConnection();
+      } else if (msg.type === 'openSettings') {
+        this.deps.openSettings();
       }
     });
     view.onDidChangeVisibility(() => {

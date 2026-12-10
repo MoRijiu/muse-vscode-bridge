@@ -13,6 +13,7 @@ import WebSocket from 'ws';
 import { dispatchTool } from './tools';
 import { resolveWorkspacePath } from './pathGuard';
 import { getTask, listOwnTasks, submitTask } from './relayClient';
+import { resolveRelayUrl } from './panelView';
 import { PanelProvider } from './panel';
 
 const DEVICE_KEY_SECRET = 'museBridge.deviceKey';
@@ -45,7 +46,10 @@ function log(line: string): void {
 function readConfig(): BridgeConfig {
   const cfg = vscode.workspace.getConfiguration('museBridge');
   return {
-    relayUrl: (cfg.get<string>('relayUrl') ?? '').trim().replace(/\/+$/, ''),
+    // The museBridge.relayUrl setting is the source of truth; the pure
+    // resolver normalises it (default when empty/invalid, no trailing
+    // slashes) so every consumer sees the same base URL.
+    relayUrl: resolveRelayUrl(cfg.get<string>('relayUrl')),
     deviceId: (cfg.get<string>('deviceId') ?? '').trim(),
     mode: cfg.get<string>('mode') ?? 'read-only',
   };
@@ -87,10 +91,23 @@ async function ensureConfigured(interactive: boolean): Promise<{ cfg: BridgeConf
   if (!interactive) return undefined;
 
   const settings = vscode.workspace.getConfiguration('museBridge');
-  if (!cfg.relayUrl) {
+  // The relayUrl setting (with its default) is the source of truth, so
+  // there is nothing to prompt for in the normal path. Only when the
+  // setting holds a non-empty but invalid value do we offer the
+  // input-box convenience — and it writes back to the same setting.
+  const rawUrl = (settings.get<string>('relayUrl') ?? '').trim();
+  const rawUrlUsable = (() => {
+    try {
+      const u = new URL(rawUrl);
+      return u.protocol === 'http:' || u.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  })();
+  if (rawUrl && !rawUrlUsable) {
     const url = await vscode.window.showInputBox({
       title: 'Muse Bridge: relay URL',
-      prompt: 'Base URL of your muse-vscode-bridge relay, e.g. https://bridge.example.com',
+      prompt: 'The museBridge.relayUrl setting is not a valid URL — enter the base URL of your relay',
       validateInput: (v) => (/^https?:\/\/.+/.test(v.trim()) ? undefined : 'Enter an http(s) URL'),
       ignoreFocusOut: true,
     });
@@ -342,6 +359,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (state === 'connected' || state === 'connecting') disconnect();
       else void vscode.commands.executeCommand('museBridge.connect');
     },
+    openSettings: () => {
+      void vscode.commands.executeCommand(
+        'workbench.action.openSettings',
+        '@ext:morijiu.muse-vscode-bridge',
+      );
+    },
     sendInstruction: async (instruction) => {
       const ensured = await ensureConfigured(true);
       if (!ensured) {
@@ -383,8 +406,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeActiveTextEditor(() => void panel?.refresh()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('museBridge.relayUrl') || e.affectsConfiguration('museBridge.deviceId')) {
+        // Drop the current connection cleanly; connect() then picks up
+        // the new setting values (and the panel snapshot re-reads them,
+        // so the header shows the relay now in effect).
+        log('configuration changed — reconnecting with the new settings');
         disconnect();
         void connect();
+        void panel?.refresh();
       }
     }),
   );

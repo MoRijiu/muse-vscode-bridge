@@ -1,13 +1,15 @@
 // Pure view logic for the sidebar panel: HTML escaping, task-list data
-// preparation, a small safe markdown parser, and the static webview
-// document. Kept free of the vscode API so it can be unit-tested under
-// plain node (see test/panelView.test.ts).
+// preparation, a small safe markdown parser, relay-URL resolution, and
+// the static webview document. Kept free of the vscode API so it can be
+// unit-tested under plain node (see test/panelView.test.ts).
 //
 // The panel is a conversation view (Codex-extension style): the user's
-// instructions are compact bubbles, Muse's answers are flowing text
-// rendered from the markdown block model below. While a task is claimed,
-// its accumulated `progress` text is rendered the same way and grows
-// between polls; the final result summary takes over when it lands.
+// instructions and Muse's answers sit in chat bubbles, with a
+// chat-style read receipt under the user's bubble. While a task is
+// claimed, its accumulated `progress` text streams into the answer
+// bubble append-only (plain text, never re-parsed); when the task
+// lands, one final render swaps in the markdown rendering of the
+// result.
 //
 // Security rules baked in here:
 // - The document carries a strict CSP: scripts run only with the
@@ -20,6 +22,8 @@ export interface TaskItem {
   id: string;
   instruction: string;
   status: string;
+  /** Chat-style read receipt shown under the user's bubble. */
+  receipt: ReceiptInfo;
   summary: string;
   /** Progress text accumulated while the task is claimed (may be ''). */
   progress: string;
@@ -32,6 +36,101 @@ export interface TaskItem {
 }
 
 export type AnswerSource = 'summary' | 'progress' | 'none';
+
+// ---------------------------------------------------------------------------
+// Relay URL resolution — the `museBridge.relayUrl` setting is the single
+// source of truth; this helper normalises whatever it holds.
+// ---------------------------------------------------------------------------
+
+/** Relay used when the setting is empty or invalid. */
+export const DEFAULT_RELAY_URL = 'https://bridge.test.morijiu.cn';
+
+/**
+ * Normalise a raw `museBridge.relayUrl` value: trims whitespace, strips
+ * trailing slashes, and requires an absolute http(s) URL. Empty or
+ * invalid values fall back to DEFAULT_RELAY_URL so the extension always
+ * has a usable base URL.
+ */
+export function resolveRelayUrl(raw: string | undefined | null): string {
+  const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_RELAY_URL;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return DEFAULT_RELAY_URL;
+  } catch {
+    return DEFAULT_RELAY_URL;
+  }
+  return trimmed;
+}
+
+// ---------------------------------------------------------------------------
+// Read receipts — chat-app style status under the user's bubble.
+// ---------------------------------------------------------------------------
+
+export type ReceiptTone = 'muted' | 'active' | 'done' | 'failed';
+
+export interface ReceiptInfo {
+  /** Receipt text, e.g. 已发送 / 已读 · 处理中 / 已完成 / 失败. */
+  label: string;
+  /** Number of check marks to draw (0, 1 or 2). */
+  checks: 0 | 1 | 2;
+  tone: ReceiptTone;
+}
+
+/** Map a task status to its read receipt. Unknown statuses are shown
+ *  verbatim with no check marks. */
+export function receiptForStatus(status: string): ReceiptInfo {
+  switch (status) {
+    case 'queued':
+      return { label: '已发送', checks: 1, tone: 'muted' };
+    case 'claimed':
+      return { label: '已读 · 处理中', checks: 2, tone: 'active' };
+    case 'done':
+      return { label: '已完成', checks: 2, tone: 'done' };
+    case 'failed':
+      return { label: '失败', checks: 0, tone: 'failed' };
+    default:
+      return { label: status, checks: 0, tone: 'muted' };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Streaming + composer helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * The not-yet-rendered suffix when `next` extends `rendered`: '' when
+ * nothing changed, the new tail when `next` is a pure extension, and
+ * null when the texts have diverged (caller falls back to a reset —
+ * progress is append-only in practice, so this should not happen).
+ */
+export function appendSuffix(rendered: string, next: string): string | null {
+  if (next === rendered) return '';
+  if (next.startsWith(rendered)) return next.slice(rendered.length);
+  return null;
+}
+
+export type ComposerKeyAction = 'send' | 'newline' | 'none';
+
+export interface ComposerKeyEvent {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  /** True during IME composition — Enter then confirms the candidate. */
+  isComposing?: boolean;
+}
+
+/**
+ * Standard chat keyboard behaviour for the composer: plain Enter sends,
+ * Shift+Enter and Ctrl/Cmd+Enter insert a newline, everything else is
+ * left to the textarea.
+ */
+export function composerKeyAction(e: ComposerKeyEvent): ComposerKeyAction {
+  if (e.key !== 'Enter' || e.isComposing) return 'none';
+  if (e.shiftKey || e.ctrlKey || e.metaKey) return 'newline';
+  return 'send';
+}
 
 // ---------------------------------------------------------------------------
 // Markdown-lite: a deliberately small block/inline model. The webview
@@ -227,6 +326,7 @@ export function prepareTaskItems(tasks: unknown, cap: number = TASK_LIST_CAP): T
       id,
       instruction: capText(asString(t.instruction), INSTRUCTION_PREVIEW_CAP),
       status,
+      receipt: receiptForStatus(status),
       summary,
       progress,
       answer: answer.text,
@@ -290,6 +390,7 @@ export function connStateLabel(state: string): string {
 // ---------------------------------------------------------------------------
 
 const ICON_REFRESH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
 const ICON_POWER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/></svg>';
 const ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
 
@@ -315,11 +416,23 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .icon-btn svg { width: 15px; height: 15px; }
   .meta { padding: 4px 12px 0; color: var(--vscode-descriptionForeground); font-size: 0.85em; word-break: break-all; }
   #stream { flex: 1; overflow-y: auto; padding: 12px; }
-  .turn { margin-bottom: 16px; }
-  .turn.user { display: flex; justify-content: flex-end; }
-  .bubble { background: var(--vscode-editorWidget-background, rgba(128,128,128,0.16)); border-radius: 10px; padding: 6px 10px; max-width: 92%; white-space: pre-wrap; word-break: break-word; }
-  .turn-status { color: var(--vscode-descriptionForeground); font-size: 0.85em; margin-bottom: 3px; display: flex; align-items: center; gap: 6px; }
-  .turn-status.failed { color: var(--vscode-errorForeground); }
+  .convo { margin-bottom: 14px; }
+  .turn { display: flex; }
+  .turn.user { justify-content: flex-end; }
+  .turn.assistant { justify-content: flex-start; margin-top: 6px; }
+  .bubble { border-radius: 12px; padding: 7px 11px; max-width: 88%; white-space: pre-wrap; word-break: break-word; }
+  .user-bubble { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-bottom-right-radius: 4px; }
+  .assistant-bubble { background: var(--vscode-editorWidget-background, rgba(128,128,128,0.14)); border-bottom-left-radius: 4px; white-space: normal; }
+  .receipt { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 3px; font-size: 0.8em; color: var(--vscode-descriptionForeground); }
+  .receipt .checks { display: inline-flex; align-items: center; }
+  .receipt .checks svg { width: 12px; height: 12px; }
+  .receipt .checks svg + svg { margin-left: -8px; }
+  .receipt.active { color: var(--vscode-focusBorder); }
+  .receipt.done { color: var(--vscode-testing-iconPassed, #3fb27f); }
+  .receipt.failed { color: var(--vscode-errorForeground); }
+  .stream-text { white-space: pre-wrap; word-break: break-word; }
+  .activity { display: none; align-items: center; gap: 6px; margin-left: 5px; vertical-align: baseline; }
+  .activity.on { display: inline-flex; }
   .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-focusBorder); animation: pulse 1.2s ease-in-out infinite; flex: none; }
   @keyframes pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
   .dots span { animation: blink 1.2s infinite; }
@@ -357,6 +470,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     <span class="conn" id="statusText">…</span>
     <span class="spacer"></span>
     <button class="icon-btn" id="refreshBtn" title="Refresh">${ICON_REFRESH}</button>
+    <button class="icon-btn" id="settingsBtn" title="Muse Bridge settings">${ICON_GEAR}</button>
     <button class="icon-btn" id="toggleBtn" title="Connect">${ICON_POWER}</button>
   </header>
   <div class="meta" id="metaLine" style="display:none"></div>
@@ -366,7 +480,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       <textarea id="instruction" rows="1" placeholder="Ask Muse to work on this workspace…"></textarea>
       <div class="composer-row">
         <span class="chip" id="contextChip">No active file</span>
-        <span class="hint">Ctrl+Enter</span>
+        <span class="hint">Enter 发送 · Shift+Enter 换行</span>
         <button class="send-btn" id="sendBtn" title="Send to Muse">${ICON_SEND}</button>
       </div>
     </div>
@@ -429,45 +543,150 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }
   }
 
-  function formatTime(iso) {
-    try { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
-    catch (e) { return ''; }
+  // ------------------------------------------------------------------
+  // Conversation rendering is incremental: each task keeps its DOM
+  // nodes between polls and only the delta is applied. While a task is
+  // claimed, its progress text is appended suffix-only (plain text —
+  // already-rendered text is never re-parsed or re-laid-out); when the
+  // task lands, the answer is rendered once from its markdown blocks.
+  // ------------------------------------------------------------------
+  const turns = new Map();
+  let noticeEl = null;
+
+  function setNotice(text, className) {
+    if (text) {
+      if (!noticeEl) {
+        noticeEl = el('div', '');
+        stream.insertBefore(noticeEl, stream.firstChild);
+      }
+      noticeEl.className = className;
+      noticeEl.textContent = text;
+    } else if (noticeEl) {
+      noticeEl.remove();
+      noticeEl = null;
+    }
   }
 
-  function renderTurn(t) {
-    const frag = document.createDocumentFragment();
-    const userTurn = el('div', 'turn user');
-    userTurn.appendChild(el('div', 'bubble', t.instruction));
-    frag.appendChild(userTurn);
+  function clearTurns() {
+    for (const rec of turns.values()) rec.root.remove();
+    turns.clear();
+  }
 
-    const turn = el('div', 'turn assistant');
-    const status = el('div', 'turn-status' + (t.status === 'failed' ? ' failed' : ''));
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function checkSvg() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.6');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M4 12.5l5 5L20 6.5');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function createTurn(t) {
+    const root = el('div', 'convo');
+    const userTurn = el('div', 'turn user');
+    const userBubble = el('div', 'bubble user-bubble', t.instruction);
+    userTurn.appendChild(userBubble);
+    root.appendChild(userTurn);
+
+    const receipt = el('div', 'receipt');
+    const checks = el('span', 'checks');
+    const receiptLabel = el('span', '', '');
+    receipt.appendChild(checks);
+    receipt.appendChild(receiptLabel);
+    root.appendChild(receipt);
+
+    const assistantTurn = el('div', 'turn assistant');
+    const bubble = el('div', 'bubble assistant-bubble');
+    const streamText = el('div', 'stream-text');
+    const answerBox = el('div', 'answer');
+    const activity = el('span', 'activity');
+    activity.appendChild(el('span', 'pulse-dot'));
+    const dots = el('span', 'dots');
+    dots.appendChild(el('span', '', '.'));
+    dots.appendChild(el('span', '', '.'));
+    dots.appendChild(el('span', '', '.'));
+    activity.appendChild(dots);
+    bubble.appendChild(streamText);
+    bubble.appendChild(answerBox);
+    bubble.appendChild(activity);
+    assistantTurn.appendChild(bubble);
+    root.appendChild(assistantTurn);
+
+    return {
+      root, userBubble, receipt, checks, receiptLabel,
+      assistantTurn, streamText, answerBox, activity,
+      instruction: t.instruction, status: '', rendered: '', mode: 'none',
+    };
+  }
+
+  function updateReceipt(rec, t) {
+    const r = t.receipt || { label: t.status, checks: 0, tone: 'muted' };
+    rec.receipt.className = 'receipt' + (r.tone && r.tone !== 'muted' ? ' ' + r.tone : '');
+    rec.checks.textContent = '';
+    for (let i = 0; i < (r.checks || 0); i++) rec.checks.appendChild(checkSvg());
+    rec.receiptLabel.textContent = r.label;
+  }
+
+  function suffixOf(rendered, next) {
+    if (next === rendered) return '';
+    if (next.indexOf(rendered) === 0) return next.slice(rendered.length);
+    return null;
+  }
+
+  function updateTurn(rec, t) {
+    if (rec.instruction !== t.instruction) {
+      rec.userBubble.textContent = t.instruction;
+      rec.instruction = t.instruction;
+    }
+    if (rec.status !== t.status) {
+      rec.status = t.status;
+      updateReceipt(rec, t);
+    }
     if (t.status === 'claimed') {
-      status.appendChild(el('span', 'pulse-dot'));
-      const label = el('span', '', 'Muse is working');
-      const dots = el('span', 'dots');
-      dots.appendChild(el('span', '', '.'));
-      dots.appendChild(el('span', '', '.'));
-      dots.appendChild(el('span', '', '.'));
-      label.appendChild(dots);
-      status.appendChild(label);
-    } else if (t.status === 'queued') {
-      status.appendChild(el('span', '', 'Waiting for Muse…'));
-    } else if (t.status === 'done') {
-      status.appendChild(el('span', '', 'Done · ' + formatTime(t.createdAt)));
-    } else if (t.status === 'failed') {
-      status.appendChild(el('span', '', 'Failed · ' + formatTime(t.createdAt)));
+      rec.assistantTurn.style.display = '';
+      rec.activity.className = 'activity on';
+      if (rec.mode !== 'streaming') {
+        rec.mode = 'streaming';
+        rec.rendered = '';
+        rec.streamText.textContent = '';
+        rec.answerBox.textContent = '';
+        rec.answerBox.style.display = 'none';
+        rec.streamText.style.display = '';
+      }
+      const next = t.answer || '';
+      const suffix = suffixOf(rec.rendered, next);
+      if (suffix === null) {
+        rec.streamText.textContent = next;
+      } else if (suffix) {
+        rec.streamText.appendChild(document.createTextNode(suffix));
+      }
+      rec.rendered = next;
+    } else if (t.status === 'done' || t.status === 'failed') {
+      rec.activity.className = 'activity';
+      const hasAnswer = (t.answerBlocks && t.answerBlocks.length) || t.answer;
+      rec.assistantTurn.style.display = hasAnswer ? '' : 'none';
+      if (rec.mode !== 'final') {
+        rec.mode = 'final';
+        rec.streamText.textContent = '';
+        rec.streamText.style.display = 'none';
+        rec.answerBox.style.display = '';
+        rec.answerBox.textContent = '';
+        if (t.answerBlocks && t.answerBlocks.length) renderBlocks(rec.answerBox, t.answerBlocks);
+        else if (t.answer) rec.answerBox.appendChild(el('p', '', t.answer));
+      }
     } else {
-      status.appendChild(el('span', '', t.status));
+      // queued (or unknown): nothing to show but the receipt yet.
+      rec.activity.className = 'activity';
+      rec.assistantTurn.style.display = 'none';
+      rec.mode = 'none';
+      rec.rendered = '';
     }
-    turn.appendChild(status);
-    if (t.answerBlocks && t.answerBlocks.length) {
-      const answer = el('div', 'answer');
-      renderBlocks(answer, t.answerBlocks);
-      turn.appendChild(answer);
-    }
-    frag.appendChild(turn);
-    return frag;
   }
 
   function render(state) {
@@ -476,9 +695,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     dot.className = 'dot' + (connState === 'connected' ? ' connected' : connState === 'connecting' ? ' connecting' : '');
     statusText.textContent = state.connLabel;
     toggleBtn.title = (connState === 'connected' || connState === 'connecting') ? 'Disconnect' : 'Connect';
-    if (connState !== 'connected' && (state.deviceId || state.relayUrl)) {
+    if (state.relayUrl) {
       metaLine.style.display = '';
-      metaLine.textContent = (state.deviceId ? 'Device: ' + state.deviceId : 'No device configured') + (state.relayUrl ? ' · ' + state.relayUrl : '');
+      metaLine.textContent = 'Relay: ' + state.relayUrl + (state.deviceId ? ' · Device: ' + state.deviceId : '');
+      metaLine.title = 'Connected through the relay configured in the museBridge.relayUrl setting';
     } else {
       metaLine.style.display = 'none';
     }
@@ -488,16 +708,31 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     textarea.disabled = !configured;
 
     const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 48;
-    stream.textContent = '';
     if (!configured) {
-      stream.appendChild(el('div', 'empty', 'Not paired yet. Run “Muse Bridge: Connect / Reconnect” to finish setup, then send Muse a task from here.'));
+      clearTurns();
+      setNotice('Not paired yet. Run “Muse Bridge: Connect / Reconnect” to finish setup, then send Muse a task from here.', 'empty');
     } else {
       const tasks = state.tasks || [];
-      if (state.tasksError) stream.appendChild(el('div', 'load-error', 'Could not load tasks from the relay.'));
-      if (!tasks.length && !state.tasksError) {
-        stream.appendChild(el('div', 'empty', 'No tasks yet — ask Muse to do something in this workspace below.'));
+      if (state.tasksError) setNotice('Could not load tasks from the relay.', 'load-error');
+      else if (!tasks.length) setNotice('No tasks yet — ask Muse to do something in this workspace below.', 'empty');
+      else setNotice(null);
+      const seen = new Set();
+      for (const t of tasks) {
+        seen.add(t.id);
+        let rec = turns.get(t.id);
+        if (!rec) {
+          rec = createTurn(t);
+          turns.set(t.id, rec);
+        }
+        updateTurn(rec, t);
+        stream.appendChild(rec.root);
       }
-      for (const t of tasks) stream.appendChild(renderTurn(t));
+      for (const [id, rec] of turns) {
+        if (!seen.has(id)) {
+          rec.root.remove();
+          turns.delete(id);
+        }
+      }
     }
     if (wasNearBottom) stream.scrollTop = stream.scrollHeight;
   }
@@ -518,11 +753,18 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 
   sendBtn.addEventListener('click', send);
   textarea.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); }
+    // Standard chat keys: Enter sends; Shift+Enter / Ctrl+Enter newline.
+    if (e.key !== 'Enter' || e.isComposing) return;
+    if (e.shiftKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    send();
   });
   textarea.addEventListener('input', autoGrow);
   document.getElementById('refreshBtn').addEventListener('click', () => {
     vscode.postMessage({ type: 'refresh' });
+  });
+  document.getElementById('settingsBtn').addEventListener('click', () => {
+    vscode.postMessage({ type: 'openSettings' });
   });
   toggleBtn.addEventListener('click', () => {
     vscode.postMessage({ type: 'toggleConnection' });
