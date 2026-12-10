@@ -57,10 +57,10 @@ export interface TaskItem {
   createdAt: string;
   claimedAt: string;
   updatedAt: string;
-  /** Hover tooltip for the user's bubble (send time); '' = no tooltip. */
-  userTooltip: string;
-  /** Hover tooltip for the assistant's bubble (read / finish time). */
-  assistantTooltip: string;
+  /** Hover time chip text for the user's turn (send time); '' = no chip. */
+  userTimeLabel: string;
+  /** Hover time chip text for the assistant's turn (read / finish time). */
+  assistantTimeLabel: string;
 }
 
 export type AnswerSource = 'summary' | 'progress' | 'none';
@@ -428,7 +428,9 @@ export function completionFooter(status: string, summary: string, progress: stri
 }
 
 // ---------------------------------------------------------------------------
-// Hover timestamps — each bubble explains when things happened
+// Hover timestamps — each turn explains when things happened. The
+// webview shows the text as a small chip pinned to the top corner of
+// the hovered turn (no floating tooltip).
 // ---------------------------------------------------------------------------
 
 function pad2(n: number): string {
@@ -438,7 +440,7 @@ function pad2(n: number): string {
 /**
  * Format an ISO timestamp as "YYYY-MM-DD HH:mm:ss" in the viewer's
  * local time. Returns '' for empty or unparseable input so callers can
- * simply omit the tooltip.
+ * simply omit the chip.
  */
 export function formatTimestamp(iso: string): string {
   if (!iso) return '';
@@ -450,19 +452,19 @@ export function formatTimestamp(iso: string): string {
   );
 }
 
-/** Tooltip for the user's bubble: when the task was sent. */
-export function sendTimeTooltip(createdAt: string): string {
+/** Time chip text for the user's turn: when the task was sent. */
+export function sendTimeLabel(createdAt: string): string {
   const t = formatTimestamp(createdAt);
   return t ? `发送时间：${t}` : '';
 }
 
 /**
- * Tooltip for the assistant's bubble: while the task is claimed, the
- * time Muse picked it up （已读时间 from claimed_at); once it lands,
- * the completion time (updated_at). '' when nothing meaningful exists
- * yet (e.g. still queued).
+ * Time chip text for the assistant's turn: while the task is claimed,
+ * the time Muse picked it up （已读时间 from claimed_at); once it
+ * lands, the completion time (updated_at). '' when nothing meaningful
+ * exists yet (e.g. still queued).
  */
-export function receiveTimeTooltip(status: string, claimedAt: string, updatedAt: string): string {
+export function receiveTimeLabel(status: string, claimedAt: string, updatedAt: string): string {
   if (status === 'done' || status === 'failed') {
     const t = formatTimestamp(updatedAt);
     return t ? `完成时间：${t}` : '';
@@ -518,8 +520,8 @@ export function prepareTaskItems(tasks: unknown, cap: number = TASK_LIST_CAP): T
       createdAt,
       claimedAt,
       updatedAt,
-      userTooltip: sendTimeTooltip(createdAt),
-      assistantTooltip: receiveTimeTooltip(status, claimedAt, updatedAt),
+      userTimeLabel: sendTimeLabel(createdAt),
+      assistantTimeLabel: receiveTimeLabel(status, claimedAt, updatedAt),
     });
   }
   items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -657,7 +659,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .receipt.failed { color: var(--vscode-errorForeground); }
   .stream-text { white-space: pre-wrap; word-break: break-word; line-height: var(--answer-line-height); }
   .answer-footer { margin-top: 6px; font-size: 0.85em; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-word; }
-  #tooltip { position: fixed; z-index: 10; pointer-events: none; display: none; background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background)); color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-editorHoverWidget-border, rgba(128,128,128,0.35)); border-radius: 5px; padding: 3px 8px; font-size: 0.85em; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
+  .time-chip { position: absolute; top: -9px; z-index: 3; pointer-events: none; display: none; background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background)); color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-editorHoverWidget-border, rgba(128,128,128,0.35)); border-radius: 999px; padding: 1px 7px; font-size: 0.78em; line-height: 1.5; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
+  .turn:hover .time-chip:not(:empty) { display: block; }
+  .turn.user .time-chip { right: 0; }
+  .turn.assistant .time-chip { left: 0; }
   .activity { display: none; align-items: center; gap: 6px; margin-left: 5px; vertical-align: baseline; }
   .activity.on { display: inline-flex; }
   .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-focusBorder); animation: pulse 1.2s ease-in-out infinite; flex: none; }
@@ -675,7 +680,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .answer ul, .answer ol { margin: 0 0 var(--space-list-after); padding-left: 20px; }
   .answer ul ul, .answer ol ol, .answer ul ol, .answer ol ul { margin-bottom: 0; }
   .answer li { margin: var(--space-item) 0; }
-  .answer code { font-family: var(--vscode-editor-font-family); font-size: 0.92em; background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.18)); padding: 0 3px; border-radius: 3px; }
+  .answer code { font-family: var(--vscode-editor-font-family); font-size: 0.92em; background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.18)); padding: 0 3px; border-radius: 3px; white-space: pre-wrap; }
   .answer pre { background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.14)); border-radius: 6px; padding: var(--space-block) 10px; overflow-x: auto; margin: 0 0 var(--space-block); }
   .answer pre code { background: transparent; padding: 0; white-space: pre; }
   .empty { color: var(--vscode-descriptionForeground); padding: 8px 2px; }
@@ -719,7 +724,6 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     </div>
     <div class="error" id="error"></div>
   </footer>
-  <div id="tooltip"></div>
 
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
@@ -868,50 +872,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }, 1200);
   }
 
-  // --- hover timestamps: one shared custom tooltip element that
-  // follows the hovered bubble (instant, theme-styled; the native
-  // title attribute's delay and styling were too inconsistent). ---
-  const tooltip = document.getElementById('tooltip');
-  let tipTarget = null;
-  function hideTooltip() {
-    tooltip.style.display = 'none';
-    tipTarget = null;
-  }
-  function showTooltip(target) {
-    const text = target.dataset ? target.dataset.tip : '';
-    if (!text) { hideTooltip(); return; }
-    tipTarget = target;
-    tooltip.textContent = text;
-    tooltip.style.display = 'block';
-    const r = target.getBoundingClientRect();
-    const tw = tooltip.offsetWidth;
-    const th = tooltip.offsetHeight;
-    let left = Math.min(r.left, window.innerWidth - tw - 8);
-    if (left < 4) left = 4;
-    let top = r.top - th - 6;
-    if (top < 4) top = r.bottom + 6;
-    tooltip.style.left = left + 'px';
-    tooltip.style.top = top + 'px';
-  }
-  stream.addEventListener('mouseover', (e) => {
-    const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-    if (t === tipTarget) return;
-    if (t) showTooltip(t);
-    else hideTooltip();
-  });
-  stream.addEventListener('mouseleave', hideTooltip);
-  stream.addEventListener('scroll', hideTooltip);
-
-  function setTip(rec, key, node, text) {
-    if (rec[key] === text) return;
-    rec[key] = text;
-    if (text) node.dataset.tip = text;
-    else delete node.dataset.tip;
-    if (tipTarget === node) {
-      if (text) showTooltip(node);
-      else hideTooltip();
-    }
-  }
+  // --- hover timestamps: each turn carries a small time chip pinned
+  // to the top corner of its bubble area (right for the user's turn,
+  // left for the assistant's). Pure CSS :hover reveals it — the chip
+  // is absolutely positioned inside the turn, so it never shifts the
+  // layout, and it hides itself when the pointer leaves the turn. ---
 
   // Mirror of planBlockAppend in the host's panelView.ts.
   function planBlockAppend(renderedCount, nextCount) {
@@ -931,6 +896,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     const userTurn = el('div', 'turn user');
     const userBubble = el('div', 'bubble user-bubble', t.instruction);
     userTurn.appendChild(userBubble);
+    const userTimeChip = el('div', 'time-chip');
+    userTurn.appendChild(userTimeChip);
     root.appendChild(userTurn);
 
     const receipt = el('div', 'receipt');
@@ -959,6 +926,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     bubble.appendChild(footerEl);
     bubble.appendChild(activity);
     assistantTurn.appendChild(bubble);
+    const assistantTimeChip = el('div', 'time-chip');
+    assistantTurn.appendChild(assistantTimeChip);
     root.appendChild(assistantTurn);
 
     const userCopyBtn = el('button', 'copy-btn');
@@ -973,8 +942,9 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     const rec = {
       root, userBubble, receipt, checks, receiptLabel,
       assistantTurn, bubble, settledBox, tailEl, footerEl, activity,
+      userTimeChip, assistantTimeChip,
       instruction: t.instruction, status: '', mode: 'none',
-      settledCount: 0, tailText: '', userTip: '', assistantTip: '',
+      settledCount: 0, tailText: '', userTimeText: '', assistantTimeText: '',
       copyUserText: '', copyAssistantText: '',
     };
     // Copy buttons live in the turn containers, outside the
@@ -1005,8 +975,16 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }
     rec.copyUserText = t.instructionText || t.instruction || '';
     rec.copyAssistantText = t.answer || '';
-    setTip(rec, 'userTip', rec.userBubble, t.userTooltip || '');
-    setTip(rec, 'assistantTip', rec.bubble, t.assistantTooltip || '');
+    const userTime = t.userTimeLabel || '';
+    if (rec.userTimeText !== userTime) {
+      rec.userTimeText = userTime;
+      rec.userTimeChip.textContent = userTime;
+    }
+    const assistantTime = t.assistantTimeLabel || '';
+    if (rec.assistantTimeText !== assistantTime) {
+      rec.assistantTimeText = assistantTime;
+      rec.assistantTimeChip.textContent = assistantTime;
+    }
     if (rec.status !== t.status) {
       rec.status = t.status;
       updateReceipt(rec, t);
@@ -1123,7 +1101,6 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
           turns.delete(id);
           copyBtns.delete(id + ':user');
           copyBtns.delete(id + ':assistant');
-          if (tipTarget && !document.contains(tipTarget)) hideTooltip();
         }
       }
     }

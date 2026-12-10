@@ -18,6 +18,10 @@ Subcommands:
   inbox                                     GET  /v1/inbox
   claim  <task_id>                          POST /v1/tasks/:id/claim
   progress <task_id> <text>                 POST /v1/tasks/:id/progress
+  progress <task_id> --file <path>          same, text read from a file
+  progress <task_id> -                      same, text read from stdin
+           (prefer --file/stdin for code or long text: inline shell
+           arguments can mangle whitespace and indentation)
   result <task_id> <done|failed> <summary>  POST /v1/tasks/:id/result
   call   <device_id> <tool> [args_json] [--timeout-ms N]
                                             POST /v1/tools/call
@@ -209,8 +213,20 @@ def main(argv):
         task_id = urllib.parse.quote(rest[0], safe="")
         return emit(request("POST", f"/v1/tasks/{task_id}/claim"))
 
-    if cmd == "progress" and len(rest) == 2:
-        task_id, text = rest
+    if cmd == "progress" and len(rest) in (2, 3):
+        task_id = rest[0]
+        if len(rest) == 3:
+            if rest[1] != "--file":
+                fail("usage: bridge.py progress <task_id> --file <path>", code=2)
+            try:
+                with open(rest[2], "r", encoding="utf-8") as fh:
+                    text = fh.read()
+            except OSError as exc:
+                fail(f"cannot read progress file: {exc}", code=2)
+        elif rest[1] == "-":
+            text = sys.stdin.read()
+        else:
+            text = rest[1]
         if not text:
             fail("progress text must not be empty", code=2)
         task_id = urllib.parse.quote(task_id, safe="")

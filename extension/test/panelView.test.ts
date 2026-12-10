@@ -22,9 +22,9 @@ import {
   prepareStreamRender,
   prepareTaskItems,
   receiptForStatus,
-  receiveTimeTooltip,
+  receiveTimeLabel,
   resolveRelayUrl,
-  sendTimeTooltip,
+  sendTimeLabel,
   splitStreamText,
   toConversationOrder,
   DEFAULT_RELAY_URL,
@@ -209,24 +209,24 @@ test('formatTimestamp renders local YYYY-MM-DD HH:mm:ss and tolerates junk', () 
   assert.equal(formatTimestamp('not a date'), '');
 });
 
-test('bubble tooltips compose send / read / finish times per status', () => {
+test('time chip labels compose send / read / finish times per status', () => {
   const created = new Date(2026, 11, 10, 9, 0, 0).toISOString();
   const claimed = new Date(2026, 11, 10, 9, 0, 20).toISOString();
   const updated = new Date(2026, 11, 10, 9, 2, 45).toISOString();
-  assert.equal(sendTimeTooltip(created), '发送时间：2026-12-10 09:00:00');
-  assert.equal(sendTimeTooltip(''), '');
+  assert.equal(sendTimeLabel(created), '发送时间：2026-12-10 09:00:00');
+  assert.equal(sendTimeLabel(''), '');
   // Still working → the read (claimed) time, not a finish time.
-  assert.equal(receiveTimeTooltip('claimed', claimed, updated), '已读时间：2026-12-10 09:00:20');
+  assert.equal(receiveTimeLabel('claimed', claimed, updated), '已读时间：2026-12-10 09:00:20');
   // Finished → completion time from updated_at.
-  assert.equal(receiveTimeTooltip('done', claimed, updated), '完成时间：2026-12-10 09:02:45');
-  assert.equal(receiveTimeTooltip('failed', claimed, updated), '完成时间：2026-12-10 09:02:45');
-  // Queued / missing data → no tooltip.
-  assert.equal(receiveTimeTooltip('queued', '', updated), '');
-  assert.equal(receiveTimeTooltip('claimed', '', updated), '');
-  assert.equal(receiveTimeTooltip('done', claimed, ''), '');
+  assert.equal(receiveTimeLabel('done', claimed, updated), '完成时间：2026-12-10 09:02:45');
+  assert.equal(receiveTimeLabel('failed', claimed, updated), '完成时间：2026-12-10 09:02:45');
+  // Queued / missing data → no chip.
+  assert.equal(receiveTimeLabel('queued', '', updated), '');
+  assert.equal(receiveTimeLabel('claimed', '', updated), '');
+  assert.equal(receiveTimeLabel('done', claimed, ''), '');
 });
 
-test('prepareTaskItems attaches timestamps and hover tooltips', () => {
+test('prepareTaskItems attaches timestamps and hover time labels', () => {
   const created = new Date(2026, 11, 10, 9, 0, 0).toISOString();
   const claimed = new Date(2026, 11, 10, 9, 0, 20).toISOString();
   const updated = new Date(2026, 11, 10, 9, 2, 45).toISOString();
@@ -239,8 +239,8 @@ test('prepareTaskItems attaches timestamps and hover tooltips', () => {
   assert.equal(item.createdAt, created);
   assert.equal(item.claimedAt, claimed);
   assert.equal(item.updatedAt, updated);
-  assert.equal(item.userTooltip, '发送时间：2026-12-10 09:00:00');
-  assert.equal(item.assistantTooltip, '完成时间：2026-12-10 09:02:45');
+  assert.equal(item.userTimeLabel, '发送时间：2026-12-10 09:00:00');
+  assert.equal(item.assistantTimeLabel, '完成时间：2026-12-10 09:02:45');
 });
 
 test('parseInline splits bold and code spans, keeps unmatched markers literal', () => {
@@ -306,6 +306,91 @@ test('parseMarkdownLite keeps sections as separate paragraphs and soft breaks in
   const html = buildPanelHtml('NONCE123', "'self' https://example.invalid");
   assert.match(html, /\.answer p \{[^}]*white-space: pre-wrap/);
   assert.match(html, /\.stream-text \{[^}]*white-space: pre-wrap/);
+});
+
+test('indented fenced code survives both parse paths byte-for-byte', () => {
+  // Regression guard for the "code loses its indentation" report: the
+  // panel must hand fenced code through untouched — function bodies,
+  // nested literals and continuation lines keep their leading spaces,
+  // and a blank line inside the fence does not split the block.
+  const sample = [
+    '说明在前。',
+    '',
+    '```ts',
+    'function correlationId() {',
+    '  return crypto.randomUUID();',
+    '}',
+    '',
+    'const NO_STORE = {',
+    '  "Cache-Control": "no-store, max-age=0",',
+    '};',
+    '',
+    'import {',
+    '  AUTH_TRANSACTION_COOKIE,',
+    '  AuthFlowError,',
+    '} from "@/lib/auth/provider-adapters";',
+    '```',
+    '',
+    '结尾段落。',
+  ].join('\n');
+  const expectedCode = [
+    'function correlationId() {',
+    '  return crypto.randomUUID();',
+    '}',
+    '',
+    'const NO_STORE = {',
+    '  "Cache-Control": "no-store, max-age=0",',
+    '};',
+    '',
+    'import {',
+    '  AUTH_TRANSACTION_COOKIE,',
+    '  AuthFlowError,',
+    '} from "@/lib/auth/provider-adapters";',
+  ].join('\n');
+
+  // Final-answer path.
+  const blocks = parseMarkdownLite(sample);
+  const codeBlocks = blocks.filter((b) => b.kind === 'code');
+  assert.equal(codeBlocks.length, 1);
+  assert.deepEqual(codeBlocks[0], { kind: 'code', text: expectedCode });
+
+  // Streaming path: the settled blocks must carry the same bytes.
+  const { settledBlocks, tail } = prepareStreamRender(sample);
+  assert.equal(tail, '结尾段落。');
+  assert.deepEqual(
+    settledBlocks.filter((b) => b.kind === 'code'),
+    [{ kind: 'code', text: expectedCode }],
+  );
+
+  // End to end through task preparation, claimed (streaming) and done.
+  const raw = {
+    id: 'ind1', instruction: 'annotate', status: 'claimed',
+    created_at: '2026-12-10T01:00:00Z', progress: sample, result: null,
+  };
+  const [claimed] = prepareTaskItems([raw]);
+  assert.deepEqual(
+    claimed.streamSettledBlocks.filter((b) => b.kind === 'code'),
+    [{ kind: 'code', text: expectedCode }],
+  );
+  const [done] = prepareTaskItems([{ ...raw, status: 'done' }]);
+  assert.deepEqual(
+    done.answerBlocks.filter((b) => b.kind === 'code'),
+    [{ kind: 'code', text: expectedCode }],
+  );
+});
+
+test('inline code spans keep their inner spacing', () => {
+  assert.deepEqual(parseInline('run `a  b` now'), [
+    { kind: 'text', text: 'run ' },
+    { kind: 'code', text: 'a  b' },
+    { kind: 'text', text: ' now' },
+  ]);
+  // …and the stylesheet must not collapse those spaces when rendering:
+  // inline code gets an explicit pre-wrap instead of relying on
+  // whatever white-space its parent block happens to use.
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.match(html, /\.answer code \{[^}]*white-space: pre-wrap/);
+  assert.match(html, /\.answer pre code \{[^}]*white-space: pre/);
 });
 
 test('parseMarkdownLite tolerates empty input and unclosed fences', () => {
@@ -433,12 +518,19 @@ test('buildPanelHtml has chat bubbles, receipts and the settings gear', () => {
   assert.ok(html.includes('Relay: '), 'header meta shows the configured relay');
 });
 
-test('buildPanelHtml has hover timestamp tooltips on the bubbles', () => {
+test('buildPanelHtml shows hover times as per-turn chips, not a floating tooltip', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
-  assert.ok(html.includes('id="tooltip"'), 'shared custom tooltip element');
-  assert.ok(html.includes('data-tip'), 'bubbles carry tooltip text in data-tip');
-  assert.ok(html.includes('userTooltip'), 'user bubble tooltip is wired');
-  assert.ok(html.includes('assistantTooltip'), 'assistant bubble tooltip is wired');
+  assert.ok(!html.includes('id="tooltip"'), 'the shared floating tooltip is gone');
+  assert.ok(!html.includes('data-tip'), 'no data-tip tooltip wiring remains');
+  assert.ok(html.includes('time-chip'), 'turns carry a time chip element');
+  assert.ok(html.includes('userTimeLabel'), 'user turn chip text is wired');
+  assert.ok(html.includes('assistantTimeLabel'), 'assistant turn chip text is wired');
+  // The chip is pinned inside the turn (no layout shift), revealed by
+  // hovering the turn only, and stays hidden while it has no text.
+  assert.match(html, /\.time-chip \{[^}]*position: absolute/);
+  assert.match(html, /\.turn:hover \.time-chip:not\(:empty\) \{[^}]*display: block/);
+  assert.match(html, /\.turn\.user \.time-chip \{[^}]*right: 0/);
+  assert.match(html, /\.turn\.assistant \.time-chip \{[^}]*left: 0/);
 });
 
 test('buildPanelHtml carries the answer spacing scale as custom properties', () => {
