@@ -7,6 +7,7 @@ import {
   appendSuffix,
   buildConversationMarkdown,
   buildPanelHtml,
+  canSend,
   completionFooter,
   composerKeyAction,
   connStateLabel,
@@ -28,6 +29,7 @@ import {
   splitStreamText,
   toConversationOrder,
   DEFAULT_RELAY_URL,
+  FOOTER_REASON_CAP,
   POLL_FAST_MS,
   POLL_SLOW_MS,
 } from '../src/panelView';
@@ -84,10 +86,11 @@ test('prepareTaskItems streams progress while claimed, summary when done', () =>
   const [done] = prepareTaskItems([
     { id: 'd1', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z', progress: 'partial…', result: { summary: 'all finished' } },
   ]);
-  // Completion keeps the streamed body; the summary moves to the footer.
+  // Completion keeps the streamed body; the footer is state-only —
+  // the summary is not repeated under the answer.
   assert.equal(done.answerSource, 'progress');
   assert.equal(done.answer, 'partial…');
-  assert.equal(done.answerFooter, '完成 · all finished');
+  assert.equal(done.answerFooter, '完成');
 
   // A done task that never streamed shows its summary as the body.
   const [doneSummaryOnly] = prepareTaskItems([
@@ -95,7 +98,7 @@ test('prepareTaskItems streams progress while claimed, summary when done', () =>
   ]);
   assert.equal(doneSummaryOnly.answerSource, 'summary');
   assert.equal(doneSummaryOnly.answer, 'quick answer');
-  assert.equal(doneSummaryOnly.answerFooter, '');
+  assert.equal(doneSummaryOnly.answerFooter, '完成');
 
   // A done task without a summary falls back to its accumulated progress.
   const [doneNoSummary] = prepareTaskItems([
@@ -123,12 +126,38 @@ test('displayAnswer keeps the streamed body at completion; summary is body only 
   assert.deepEqual(displayAnswer('queued', '', 'prog'), { source: 'none', text: '' });
 });
 
-test('completionFooter carries the summary only when the streamed body is kept', () => {
-  assert.equal(completionFooter('done', 'all finished', 'the long body'), '完成 · all finished');
+test('completionFooter is state-only for done and clamps the reason for failed', () => {
+  // Done: just the state — the result summary is never appended,
+  // however long it is (the full answer body is already on screen).
+  assert.equal(completionFooter('done', 'all finished', 'the long body'), '完成');
+  assert.equal(completionFooter('done', 'a whole paragraph of summary text', 'body'), '完成');
+  assert.ok(!completionFooter('done', 'summary wording', 'body').includes('summary'));
+  assert.equal(completionFooter('done', 'sum', ''), '完成');
+  assert.equal(completionFooter('done', '', 'body'), '完成');
+  assert.equal(completionFooter('done', '', ''), '完成');
+  // Failed with a short reason: carried in full under the streamed body.
   assert.equal(completionFooter('failed', 'boom reason', 'partial body'), '失败 · boom reason');
-  assert.equal(completionFooter('done', 'sum', ''), '', 'no stream → summary is the body, no footer');
-  assert.equal(completionFooter('done', '', 'body'), '', 'no summary → no footer');
-  assert.equal(completionFooter('done', 'same', 'same'), '', 'summary adds nothing over the body');
+  // Failed with a paragraph-long reason: clamped to the cap + ellipsis.
+  assert.equal(
+    completionFooter('failed', 'x'.repeat(200), 'partial body'),
+    `失败 · ${'x'.repeat(FOOTER_REASON_CAP)}…`,
+  );
+  assert.equal(
+    completionFooter('failed', 'y'.repeat(FOOTER_REASON_CAP), 'partial body'),
+    `失败 · ${'y'.repeat(FOOTER_REASON_CAP)}`,
+    'a reason exactly at the cap is not truncated',
+  );
+  assert.equal(
+    completionFooter('failed', 'y'.repeat(FOOTER_REASON_CAP + 1), 'partial body'),
+    `失败 · ${'y'.repeat(FOOTER_REASON_CAP)}…`,
+    'one character over the cap truncates',
+  );
+  // Failed when the summary already IS the body (nothing streamed),
+  // or there is no reason to carry: just the state, no duplication.
+  assert.equal(completionFooter('failed', 'boom reason', ''), '失败');
+  assert.equal(completionFooter('failed', '', 'partial body'), '失败');
+  assert.equal(completionFooter('failed', 'same', 'same'), '失败');
+  // Unfinished tasks have no footer.
   assert.equal(completionFooter('claimed', 'sum', 'prog'), '', 'not finished yet');
   assert.equal(completionFooter('queued', 'sum', 'prog'), '');
 });
@@ -586,6 +615,42 @@ test('prepareTaskItems keeps the full instruction for copying', () => {
   ]);
   assert.ok(item.instruction.length <= 201, 'display preview stays capped');
   assert.equal(item.instructionText, long, 'copy source is uncapped');
+});
+
+test('canSend accepts only non-whitespace composer text', () => {
+  assert.equal(canSend(''), false);
+  assert.equal(canSend('   '), false);
+  assert.equal(canSend('\n'), false);
+  assert.equal(canSend(' \t\r\n '), false);
+  assert.equal(canSend('x'), true);
+  assert.equal(canSend('  do the thing  '), true);
+  assert.equal(canSend('\nhello\n'), true);
+});
+
+test('buildPanelHtml greys the send button out until the composer has content', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // The button starts disabled in the markup (the composer is empty).
+  assert.match(html, /<button class="send-btn" id="sendBtn"[^>]*disabled>/);
+  // The webview mirrors canSend and re-evaluates the button on input.
+  assert.ok(html.includes('function canSend(text)'), 'webview carries the canSend mirror');
+  assert.ok(html.includes('updateSendBtn'), 'button state is centralised in updateSendBtn');
+  assert.ok(html.includes("addEventListener('input'"), 'typing re-evaluates the button');
+  assert.match(html, /function send\(\) \{(?:\s*\/\/[^\n]*\n)*\s*if \(!canSend\(textarea\.value\)\) return;/,
+    'the send path itself no-ops on empty content');
+  // The disabled look is themed and inert: muted foreground, no clicks.
+  assert.match(html, /\.send-btn:disabled \{[^}]*var\(--vscode-disabledForeground/);
+  assert.match(html, /\.send-btn:disabled \{[^}]*pointer-events: none/);
+});
+
+test('buildPanelHtml renders host feedback as a dismissible inline notice, not a toast', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes('id="notice"'), 'inline notice bar');
+  assert.ok(html.includes('id="noticeText"'), 'notice text node');
+  assert.ok(html.includes('id="noticeClose"'), 'notice dismiss button');
+  assert.ok(html.includes("msg.type === 'notice'"), 'webview handles host notice messages');
+  assert.ok(html.includes('showNotice'), 'notice rendering helper');
+  assert.match(html, /\.notice\.error \{[^}]*var\(--vscode-errorForeground/,
+    'error notices are themed with the error colours');
 });
 
 test('buildPanelHtml has the conversation layout: stream, composer, chip', () => {

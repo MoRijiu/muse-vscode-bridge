@@ -9,6 +9,11 @@
 //   host → webview: { type: 'state', … } | { type: 'sent' }
 //                   | { type: 'sendError', error }
 //                   | { type: 'copied', key } | { type: 'copyError', error }
+//                   | { type: 'notice', text, tone }
+// Host-originated feedback (task outcomes, pairing/connection errors)
+// is posted as a 'notice' and rendered by the webview as a dismissible
+// inline bar — the panel is the extension's UI surface, so nothing is
+// shown as a VS Code toast notification any more.
 // Clipboard writes happen here in the host (vscode.env.clipboard);
 // the webview only ever asks and then flashes its copy button on the
 // 'copied' ack.
@@ -60,6 +65,9 @@ export class PanelProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private timer: NodeJS.Timeout | undefined;
   private timerIntervalMs = 0;
+  /** Latest host-originated notice, kept so it can be (re)delivered
+   *  when the view is created after the event that produced it. */
+  private notice: { text: string; tone: 'info' | 'error' } | undefined;
 
   constructor(private readonly deps: PanelDeps) {}
 
@@ -98,11 +106,29 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     });
 
     void this.refresh();
+    if (this.notice) this.post({ type: 'notice', ...this.notice });
   }
 
   /** Push fresh state now (e.g. after the connection state changed). */
   refresh(): Promise<void> {
     return this.pushState();
+  }
+
+  /**
+   * Show host-originated feedback inside the panel as a dismissible
+   * inline notice (never a toast). Buffered when the view does not
+   * exist yet and delivered as soon as it is created.
+   */
+  showNotice(text: string, tone: 'info' | 'error' = 'info'): void {
+    this.notice = { text, tone };
+    if (this.view) this.post({ type: 'notice', text, tone });
+  }
+
+  /** Bring the panel into view — used instead of a toast when an
+   *  action invoked elsewhere (command palette) needs to surface
+   *  feedback in the panel. */
+  reveal(): void {
+    void vscode.commands.executeCommand(`${PanelProvider.viewId}.focus`);
   }
 
   /** Keep a poll timer running at the wanted interval (no-op if the
