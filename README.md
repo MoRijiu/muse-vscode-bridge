@@ -30,16 +30,22 @@ This mirrors two mechanisms that already work in production elsewhere: Muse **ho
 
 ## Status
 
-🛠️ **MVP implemented (v0.1.0).** All three components are in the repo and
-covered by automated tests; a live end-to-end run against a real VS Code
-install is the next milestone. See [docs/DESIGN.md](docs/DESIGN.md) for
-the architecture and [docs/PROTOCOL.md](docs/PROTOCOL.md) for the wire
-protocol.
+🚀 **v0.4.0 — live and in daily use.** The bridge runs end-to-end against
+real VS Code installs: tasks sent from the editor wake Muse, who reads
+the workspace through the relay and streams the answer back into the
+panel. See [docs/USAGE.md](docs/USAGE.md) for the user guide,
+[docs/DESIGN.md](docs/DESIGN.md) for the architecture and
+[docs/PROTOCOL.md](docs/PROTOCOL.md) for the wire protocol. Installers
+for every version are on the
+[Releases page](https://github.com/MoRijiu/muse-vscode-bridge/releases).
 
 1. ✅ Extension + relay + Muse-side hook/helper: list files, read files,
    open editors, diagnostics, text search — read-only.
-2. ⏳ Write support behind a local diff confirmation in VS Code.
-3. ⏳ Terminal commands behind an allowlist and local confirmation.
+2. ✅ Sidebar conversation panel (Codex-style): chat bubbles, read
+   receipts, chunked streaming answers, configurable relay URL.
+3. ✅ Relay admin console at `/admin`; SQLite storage (`node:sqlite`).
+4. ⏳ Write support behind a local diff confirmation in VS Code.
+5. ⏳ Terminal commands behind an allowlist and local confirmation.
 
 ## Security model (non-negotiable)
 
@@ -95,7 +101,7 @@ Muse 住在云端：有长期记忆、有自己的电脑、能跑定时任务和
 - **后端中继**：你自己可控的服务器，只做设备登记、任务收件箱和工具调用转发，代码只过路不落盘；
 - **Muse 侧脚本**：一个 hook 每几秒瞄一眼任务收件箱，空就静默，有任务才唤醒 Muse；被唤醒的 Muse 通过连接器调用插件的工具干活。
 
-设计细节见 [docs/DESIGN.md](docs/DESIGN.md)、线协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。**MVP 三件套已实现并带自动化测试**（只读工具集），下一步是在真实 VS Code 里端到端联调；之后再加带本地确认的写文件与跑命令。
+设计细节见 [docs/DESIGN.md](docs/DESIGN.md)、线协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)、**使用说明见 [docs/USAGE.md](docs/USAGE.md)**，各版本安装包在 [Releases 页](https://github.com/MoRijiu/muse-vscode-bridge/releases)。**v0.4.0 已投入日常使用**：真实 VS Code 端到端联调通过，侧边栏对话面板（气泡、已读回执、分段流式、中继地址可配置）、relay 管理网页与 SQLite 存储均已上线；写文件与跑命令仍在规划中（带本地确认）。
 
 > 非官方社区项目，与 Meta 无隶属、背书关系。
 
