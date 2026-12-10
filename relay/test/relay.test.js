@@ -228,6 +228,100 @@ test('admin task listing: admin only, newest first, limit honoured', async () =>
 
 });
 
+test('task progress: chunked appends stream while claimed, guarded otherwise', async () => {
+  const created = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'stream a long answer' },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.progress, '');
+  const taskId = created.data.id;
+
+  // Not claimed yet: progress is a conflict.
+  const tooEarly = await api('POST', `/v1/tasks/${taskId}/progress`, {
+    token: MUSE,
+    body: { text: 'too soon' },
+  });
+  assert.equal(tooEarly.status, 409);
+
+  const claim = await api('POST', `/v1/tasks/${taskId}/claim`, { token: MUSE });
+  assert.equal(claim.status, 200);
+  assert.equal(claim.data.progress, '');
+
+  // Only the Muse scope may post progress.
+  for (const token of [deviceKey, ADMIN]) {
+    const wrong = await api('POST', `/v1/tasks/${taskId}/progress`, {
+      token,
+      body: { text: 'intruder' },
+    });
+    assert.equal(wrong.status, 403);
+  }
+
+  // Validation: empty and oversize chunks are rejected.
+  const empty = await api('POST', `/v1/tasks/${taskId}/progress`, {
+    token: MUSE,
+    body: { text: '' },
+  });
+  assert.equal(empty.status, 400);
+  const oversize = await api('POST', `/v1/tasks/${taskId}/progress`, {
+    token: MUSE,
+    body: { text: 'x'.repeat(8001) },
+  });
+  assert.equal(oversize.status, 400);
+
+  // Chunks accumulate in order.
+  const first = await api('POST', `/v1/tasks/${taskId}/progress`, {
+    token: MUSE,
+    body: { text: 'Section one. ' },
+  });
+  assert.equal(first.status, 200);
+  assert.equal(first.data.progress, 'Section one. ');
+  const second = await api('POST', `/v1/tasks/${taskId}/progress`, {
+    token: MUSE,
+    body: { text: 'Section two.' },
+  });
+  assert.equal(second.status, 200);
+  assert.equal(second.data.progress, 'Section one. Section two.');
+
+  // The accumulated text is visible in every task view: single GET for
+  // both the owning device and Muse, and both list scopes.
+  const byDevice = await api('GET', `/v1/tasks/${taskId}`, { token: deviceKey });
+  assert.equal(byDevice.data.progress, 'Section one. Section two.');
+  const byMuse = await api('GET', `/v1/tasks/${taskId}`, { token: MUSE });
+  assert.equal(byMuse.data.progress, 'Section one. Section two.');
+  const adminList = await api('GET', '/v1/tasks', { token: ADMIN });
+  assert.equal(
+    adminList.data.tasks.find((t) => t.id === taskId).progress,
+    'Section one. Section two.',
+  );
+  const deviceList = await api('GET', '/v1/tasks', { token: deviceKey });
+  assert.equal(
+    deviceList.data.tasks.find((t) => t.id === taskId).progress,
+    'Section one. Section two.',
+  );
+
+  // Unknown task: 404.
+  const missing = await api('POST', '/v1/tasks/task_missing/progress', {
+    token: MUSE,
+    body: { text: 'anyone there?' },
+  });
+  assert.equal(missing.status, 404);
+
+  // Once finished, progress is closed — and the result response still
+  // carries the accumulated text.
+  const result = await api('POST', `/v1/tasks/${taskId}/result`, {
+    token: MUSE,
+    body: { status: 'done', summary: 'streamed and done' },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.progress, 'Section one. Section two.');
+  const tooLate = await api('POST', `/v1/tasks/${taskId}/progress`, {
+    token: MUSE,
+    body: { text: 'too late' },
+  });
+  assert.equal(tooLate.status, 409);
+});
+
 test('revoked device can no longer connect or submit', async () => {
   const created = await api('POST', '/v1/devices', { token: ADMIN, body: { label: 'to revoke' } });
   const id2 = created.data.device_id;

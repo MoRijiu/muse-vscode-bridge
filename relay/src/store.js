@@ -35,6 +35,7 @@ function taskFromRow(row) {
     status: row.status,
     created_at: row.created_at,
     claimed_at: row.claimed_at,
+    progress: row.progress ?? '',
     result: row.result === null ? null : JSON.parse(row.result),
     updated_at: row.updated_at,
   };
@@ -66,10 +67,18 @@ export class Store {
         status TEXT NOT NULL,
         created_at TEXT NOT NULL,
         claimed_at TEXT,
+        progress TEXT NOT NULL DEFAULT '',
         result TEXT,
         updated_at TEXT NOT NULL
       );
     `);
+    // Databases created before progress streaming have no progress
+    // column; add it in place. Guarded so fresh and already-migrated
+    // databases are untouched.
+    const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all();
+    if (!taskColumns.some((c) => c.name === 'progress')) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN progress TEXT NOT NULL DEFAULT ''");
+    }
     this.closed = false;
     this.migrateFromJson(legacyJsonFile);
   }
@@ -116,8 +125,8 @@ export class Store {
   insertTask(t) {
     this.db
       .prepare(
-        `INSERT INTO tasks (id, device_id, instruction, context, status, created_at, claimed_at, result, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, device_id, instruction, context, status, created_at, claimed_at, progress, result, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         t.id,
@@ -127,6 +136,7 @@ export class Store {
         t.status,
         t.created_at,
         t.claimed_at ?? null,
+        t.progress ?? '',
         t.result == null ? null : JSON.stringify(t.result),
         t.updated_at,
       );
@@ -176,7 +186,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE tasks SET device_id = ?, instruction = ?, context = ?, status = ?,
-         claimed_at = ?, result = ?, updated_at = ? WHERE id = ?`,
+         claimed_at = ?, progress = ?, result = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         task.device_id,
@@ -184,10 +194,27 @@ export class Store {
         task.context == null ? null : JSON.stringify(task.context),
         task.status,
         task.claimed_at ?? null,
+        task.progress ?? '',
         task.result == null ? null : JSON.stringify(task.result),
         task.updated_at,
         task.id,
       );
+  }
+
+  // Append one progress chunk to a claimed task. A single UPDATE with
+  // the status and total-size guards in its WHERE clause, so the append
+  // is atomic: it either lands completely or not at all. Returns the
+  // updated task, or null when the guard rejected the write (task not
+  // claimed any more, or the total progress cap would be exceeded) —
+  // the caller re-reads the task to tell the two apart.
+  appendProgress(id, chunk, maxTotalChars) {
+    const { changes } = this.db
+      .prepare(
+        `UPDATE tasks SET progress = progress || ?, updated_at = ?
+         WHERE id = ? AND status = 'claimed' AND length(progress) + ? <= ?`,
+      )
+      .run(chunk, new Date().toISOString(), id, chunk.length, maxTotalChars);
+    return changes > 0 ? this.getTask(id) : null;
   }
 
   listTasks() {
