@@ -254,6 +254,16 @@ export function createRelay(config = {}) {
       return sendJson(res, 201, task);
     }
 
+    if (method === 'GET' && path === '/v1/tasks') {
+      const device = authDevice(req);
+      if (!device) return sendJson(res, 401, { error: 'unauthorized' });
+      const tasks = store
+        .listTasks()
+        .filter((t) => t.device_id === device.id)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      return sendJson(res, 200, { tasks });
+    }
+
     if (method === 'GET' && path === '/v1/inbox') {
       if (!authMuse(req)) return sendJson(res, 403, { error: 'forbidden' });
       recycleStaleClaims();

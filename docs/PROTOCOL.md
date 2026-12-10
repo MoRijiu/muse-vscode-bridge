@@ -40,6 +40,9 @@ cross-scope use with 403.
   `{ "status": "done" | "failed", "summary": "…" }` → final state.
 - `GET /v1/tasks/:id` (device key of the owning device, or Muse token)
   → current task state, so the extension can notify the user.
+- `GET /v1/tasks` (device key) → `{ "tasks": [task, …] }`, only the tasks
+  owned by the authenticated device, newest first. Powers the extension's
+  task-history panel; other scopes are rejected with 401.
 
 Task object:
 ```json

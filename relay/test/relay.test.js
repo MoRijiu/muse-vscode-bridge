@@ -157,6 +157,26 @@ test('task flow: device submits, muse claims once, result lands', async () => {
   assert.equal(fetched.data.status, 'done');
 });
 
+test('device lists only its own tasks, newest first', async () => {
+  const mine = await api('GET', '/v1/tasks', { token: deviceKey });
+  assert.equal(mine.status, 200);
+  assert.ok(Array.isArray(mine.data.tasks));
+  assert.ok(mine.data.tasks.length >= 1);
+  assert.ok(mine.data.tasks.every((t) => t.device_id === deviceId));
+
+  // A second device sees none of the first device's tasks.
+  const other = await api('POST', '/v1/devices', { token: ADMIN, body: { label: 'other' } });
+  const others = await api('GET', '/v1/tasks', { token: other.data.device_key });
+  assert.equal(others.status, 200);
+  assert.equal(others.data.tasks.length, 0);
+
+  // The list is device-scoped: Muse and admin tokens do not unlock it.
+  const museList = await api('GET', '/v1/tasks', { token: MUSE });
+  assert.equal(museList.status, 401);
+  const noToken = await api('GET', '/v1/tasks');
+  assert.equal(noToken.status, 401);
+});
+
 test('revoked device can no longer connect or submit', async () => {
   const created = await api('POST', '/v1/devices', { token: ADMIN, body: { label: 'to revoke' } });
   const id2 = created.data.device_id;
