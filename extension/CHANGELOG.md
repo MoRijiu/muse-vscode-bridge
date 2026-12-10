@@ -8,6 +8,26 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.6.5
+
+- **Listing copy refresh — no behaviour change.** The Marketplace
+  short description and the details-page intro now describe the
+  product as it stands today: chat with your Muse personal
+  assistant in a panel right inside VS Code, watch answers stream
+  in, and keep the conversation going across messages; it reads
+  your workspace and makes the edits you ask for, while every
+  write lands your way — approved one by one on an in-panel diff
+  card, or applied automatically in auto-write mode and reviewed
+  afterwards in the diff viewer. The Chinese copy was rewritten
+  alongside, not translated word for word.
+
+- **说明文案刷新——行为不变。** 商店短简介和详情页开头按现在的
+  产品重写：在 VS Code 的面板里直接和 Muse 个人助理对话，答案
+  流式返回、对话一轮接一轮不断线；它读你的工作区、按你的要求
+  改文件，每一处写入都按你的选择落盘——在面板里逐次看 diff 点
+  批准，或切到自动写入、事后在 diff 查看器里核对。英文文案同步
+  重写，不是逐字直译。
+
 ## 0.6.4
 
 - **Composer footer decluttered.** The footer action row is now

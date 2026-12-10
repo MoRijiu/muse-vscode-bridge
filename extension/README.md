@@ -2,12 +2,15 @@
 
 **English** | [简体中文](#简体中文)
 
-Let your Muse personal assistant work inside the VS Code workspace on
-your own machine — listing and reading files, checking diagnostics,
-searching code, and proposing file changes that you approve one by
-one in the panel (or let land automatically, if you choose). Everything
-runs through a relay **you** control; nothing listens on your machine
-and no port needs opening.
+Chat with your Muse personal assistant right inside VS Code — in a
+panel that streams its answers as they arrive and keeps the
+conversation going from one message to the next. It works in the
+workspace open on your own machine: listing and reading files,
+checking diagnostics, searching code, and making the file edits you
+ask for. You stay in control of every write — approve each one on its
+confirmation card in the panel, or switch to auto-write and review
+the diffs afterwards. Everything runs through a relay **you**
+control; nothing listens on your machine and no port needs opening.
 
 > **Unofficial community project.** Not affiliated with, endorsed by,
 > or supported by Meta or Microsoft. "Muse" is a product of Meta
@@ -138,7 +141,9 @@ setting — it reconnects automatically.
 
 (The `museBridge.deviceId` setting belongs to a legacy,
 admin-provisioned pairing flow — leave it empty; self-registered
-devices keep their id in SecretStorage.)
+devices keep their id in SecretStorage. The `museBridge.mode`
+setting is likewise deprecated and ignored: permissions are not
+modal.)
 
 ## Security model
 
@@ -168,11 +173,13 @@ MIT
 
 ## 简体中文
 
-**Muse Bridge for VS Code** —— 让你自己的 Muse 个人助理进入你本地
-VS Code 的工作区干活：列文件、读代码、查诊断、搜文本，还能提出改
-文件的方案；每一处改动默认先在面板里由你亲手点批准才落盘（也可
-由你选择自动落盘）。所有流量都经过一台**由你掌控**的中继服务；
-你的机器上不开任何监听端口。
+**Muse Bridge for VS Code** —— 在 VS Code 里直接和你自己的 Muse
+个人助理对话：答案在面板里一段段流式长出来，对话一轮接一轮不断
+线。它在你本地打开的工作区里干活：列文件、读代码、查诊断、搜
+文本，并按你的要求改文件。每一处写入都由你掌控——默认在面板的
+确认卡片上逐次点批准才落盘，也可以切到自动写入、事后翻 diff
+核对。所有流量都经过一台**由你掌控**的中继服务；你的机器上不
+开任何监听端口。
 
 > **非官方社区项目。** 与 Meta、微软均无隶属、背书或支持关系。
 > “Muse”是 Meta Platforms, Inc. 的产品；本插件只使用 Muse 公开
@@ -287,7 +294,8 @@ Muse Bridge 面板里出现一张带完整 diff 的确认卡片**——不是系
 | `museBridge.writeApproval` | `ask` | 写入怎么批准。`ask`：每处改动先在 Muse Bridge 面板里出确认卡片（带 diff），你在卡片上点批准才落盘。`auto`：改动立即落盘，并记入面板变更日志（带 diff）供事后核对。 |
 
 （`museBridge.deviceId` 是旧版管理员预置配对流程的设置，留空即可；
-自注册设备的编号存在 SecretStorage 里。）
+自注册设备的编号存在 SecretStorage 里。`museBridge.mode` 同样已
+弃用、会被忽略：权限不再分模式。）
 
 ### 安全模型
 
