@@ -71,8 +71,8 @@ connection; approval only moves `pending → active`.
 - `POST /v1/devices` `{ "label": "home laptop" }`
   → `201 { "device_id", "device_key", "label" }` — the key is returned
   **once**; only its hash is kept. Admin-created devices start
-  `active` (this is the legacy provisioning flow; the extension's
-  paste-a-key path pairs with it).
+  `active` (this is the legacy provisioning flow; the extension pairs
+  with it only via its "Use Existing Device Key (Advanced)" command).
 - `POST /v1/devices/:id/approve` → moves a `pending` device to
   `active` and returns the device record. `404` for an unknown id,
   `409` for a revoked device.

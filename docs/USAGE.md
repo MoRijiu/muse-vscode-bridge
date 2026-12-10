@@ -39,13 +39,13 @@ Pairing links this VS Code to your Muse. Since v0.5.0 the default is
 **self-registration**: your VS Code generates its own device identity —
 no key ever travels through email or chat.
 
-1. In VS Code run **Muse Bridge: Connect** and choose
-   **Generate a new device identity (recommended)**.
-2. Confirm (or edit) the device label — it defaults to
-   `VS Code on <your hostname>` — so the relay owner recognises the
-   machine. The extension stores the generated device id and key in VS
-   Code SecretStorage and sends the relay only the key's SHA-256 hash;
-   the raw key never leaves your machine.
+1. In VS Code run **Muse Bridge: Connect**. That is all — there is
+   nothing to fill in. The extension silently generates this machine's
+   device identity itself (the device label defaults to
+   `VS Code on <your hostname>` so the relay owner recognises the
+   machine), stores the generated device id and key in VS Code
+   SecretStorage, and sends the relay only the key's SHA-256 hash; the
+   raw key never leaves your machine.
 3. The device now shows as **pending** (waiting for approval): the
    status bar, the panel header and a notice in the panel show the
    state together with your **device id**. A pending device can do
@@ -59,8 +59,10 @@ no key ever travels through email or chat.
 
 **Legacy path (admin-provisioned devices).** If the relay admin created
 the device for you and handed you a device id + key over a channel you
-trust, choose **Enter an existing device key** in the Connect flow
-instead and paste them in; such devices are active immediately.
+trust, run **Muse Bridge: Use Existing Device Key (Advanced)** and
+paste them in; such devices are active immediately. This is the only
+flow that ever asks for a device id or key — the default flow above
+never does.
 
 **Start over.** Run **Muse Bridge: Reset Device Identity** to delete
 the stored identity from SecretStorage and pair again from scratch
@@ -172,12 +174,11 @@ Open `https://<your-relay>/admin`, log in with the **admin token**:
 0.5.0 起默认走**自注册**：VS Code 自己生成设备身份，key 不再经邮件
 或聊天传递。
 
-1. VS Code 里运行命令 **Muse Bridge: Connect**，选
-   **Generate a new device identity (recommended)**（生成新设备身份）；
-2. 确认设备名称（默认 `VS Code on <主机名>`，可改），方便中继所有者
-   认出是哪台机器。插件把生成的设备 id 与 key 存进 VS Code 的
-   SecretStorage，只把 key 的 SHA-256 哈希发给 relay——原始 key
-   不出本机；
+1. VS Code 里运行命令 **Muse Bridge: Connect** 就完了——没有任何
+   需要填的东西。插件自己静默生成本机设备身份（设备名称默认
+   `VS Code on <主机名>`，方便中继所有者认出是哪台机器），把生成
+   的设备 id 与 key 存进 VS Code 的 SecretStorage，只把 key 的
+   SHA-256 哈希发给 relay——原始 key 不出本机；
 3. 设备进入**待批准（pending）**状态：状态栏、面板顶栏与面板内的
    提示都会显示这个状态和你的**设备 id**。待批准的设备在 relay 上
    什么都做不了——不能发任务、也收不到工具调用；
@@ -187,8 +188,10 @@ Open `https://<your-relay>/admin`, log in with the **admin token**:
 5. 插件会轮询状态，批准后**自动连接**，不用重启、不用重新配对。
 
 **旧路径（管理员预置设备）**：如果管理员已替你建好设备、把设备
-id + key 经你信任的通道给你，在 Connect 流程里选
-**Enter an existing device key** 粘贴即可，这类设备立即生效。
+id + key 经你信任的通道给你，运行高级命令
+**Muse Bridge: Use Existing Device Key (Advanced)** 粘贴即可，
+这类设备立即生效。只有这条流程会问设备 id 与 key，默认流程
+永远不会问。
 
 **重新来过**：运行 **Muse Bridge: Reset Device Identity** 清掉
 SecretStorage 里的身份、从头配对（relay 侧的设备记录由所有者在
