@@ -73,16 +73,29 @@ summary when it finishes.
 
 ## Sidebar panel
 
-The **Muse Bridge** activity-bar icon opens the panel: a conversation
-view of this device's tasks. Your instructions appear as bubbles and
-Muse's answers as flowing text (headings, lists and code blocks
-rendered from a small safe markdown model). A composer is docked at the
-bottom — same submission path as the command — with a chip showing the
-active file that will be attached as context. While Muse is working
-on a task, the panel polls faster and the answer grows live from
-Muse's streamed progress; the final result summary replaces it when
-the task completes. The webview is a pure renderer: all relay traffic
-and the device key stay in the extension host.
+The **Muse Bridge** activity-bar icon opens the panel: a chat view of
+this device's tasks. Your instructions sit in right-aligned bubbles
+with a chat-style read receipt underneath (sent → read/working →
+done), and Muse's answers in left-aligned bubbles (headings, lists
+and code blocks rendered from a small safe markdown model). A composer
+is docked at the bottom — same submission path as the command — with a
+chip showing the active file that will be attached as context. Keys
+follow the usual chat convention: **Enter** sends, **Shift+Enter** /
+**Ctrl+Enter** inserts a newline. While Muse is working on a task,
+the panel polls faster and the answer streams in append-only (no
+re-layout flicker); one final markdown render replaces the streamed
+plain text when the task completes. The header shows the relay server
+currently in use and carries a gear button that opens the extension's
+settings. The webview is a pure renderer: all relay traffic and the
+device key stay in the extension host.
+
+## Which relay am I connected to?
+
+The `museBridge.relayUrl` setting is the single source of truth for
+the relay server address (default `https://bridge.test.morijiu.cn`).
+Edit it — via the panel's gear button or Settings — to point the
+extension at another relay; the extension disconnects and reconnects
+with the new address automatically.
 
 ## Security notes
 
