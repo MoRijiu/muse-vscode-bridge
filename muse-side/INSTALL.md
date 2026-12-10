@@ -95,9 +95,16 @@ If all three steps pass, the bridge is live.
   total ≤ 200 000); a short answer needs none.
 - Reuse is safe: tool calls carry `call_id`s and the relay deduplicates
   retries, so a retried call does not execute twice.
-- Stay in read-only mode until the user explicitly asks for write or
-  command-execution tools, and even then every write is a diff the user
-  confirms in VS Code (DESIGN.md §5).
+- Stay in read-only mode until the user explicitly asks for write
+  tools. Write tools (`write_file`, `edit_file`, `delete_file`) exist
+  from extension 0.6.0 but stay inert until the user enables the
+  `museBridge.allowWrites` setting in VS Code — calls then fail with
+  `writes_disabled`, which is the user's setting talking, not a bug.
+  Even when enabled, every write is a diff the user confirms in
+  VS Code (DESIGN.md §5): `user_rejected` / `confirmation_timeout`
+  mean nothing was written; report it and move on, never loop the
+  same change. Only write when the user asked for that change.
+  Command execution does not exist yet.
 - If the hook reports `bridge_relay_failing`, tell the user in one line
   that the relay has been unreachable; `bridge_recovered` means it is
   back — also one line. Do not nag beyond what the hook wakes you for.

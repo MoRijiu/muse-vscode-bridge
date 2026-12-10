@@ -2,16 +2,16 @@
 
 The local half of [muse-vscode-bridge](https://github.com/MoRijiu/muse-vscode-bridge):
 it connects this VS Code window to a relay **you** control, answers
-read-only tool calls from your Muse personal assistant, and lets you
+tool calls from your Muse personal assistant, and lets you
 send tasks to Muse from the editor. Architecture and security model:
 [`../docs/DESIGN.md`](../docs/DESIGN.md); wire contract:
 [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md).
 
 > Unofficial community project. Not affiliated with Meta.
 
-## MVP scope
+## Scope
 
-Read-only. The extension answers exactly five tools, and nothing else:
+Five read-only tools, always available:
 
 | Tool | What it returns |
 | --- | --- |
@@ -21,10 +21,22 @@ Read-only. The extension answers exactly five tools, and nothing else:
 | `get_diagnostics` | Errors/warnings for the workspace or one file |
 | `search_text` | Literal text matches across the workspace (capped at 100) |
 
-Every path a tool call asks for is confined to the open workspace
-folders — requests that escape the workspace are rejected. Write tools
-(`apply_patch`, …) and terminal commands are later phases and will
-require a local diff/confirmation in VS Code (DESIGN.md §4–§5).
+Three write tools, **off by default** (Phase 2, DESIGN.md §4–§5):
+
+| Tool | What it does |
+| --- | --- |
+| `write_file` | Create a file or fully overwrite one (`path`, `content`) |
+| `edit_file` | Replace an `old_string` matching exactly once (`path`, `old_string`, `new_string`) |
+| `delete_file` | Delete a file (`path`) |
+
+Write tools only exist when you set `museBridge.allowWrites: true`,
+and even then every single change opens a diff in this VS Code and is
+applied only when you approve it in the modal dialog (deletes confirm
+with path + size). No approval within five minutes, or a rejection,
+writes nothing — and there is no auto-approve. Every path a tool call
+asks for is confined to the open workspace folders; writes are
+text-only, capped at 512 KB, and never touch `.git`. Terminal commands
+remain a later phase (allowlist + local confirmation).
 
 ## Configuration
 
@@ -54,7 +66,8 @@ require a local diff/confirmation in VS Code (DESIGN.md §4–§5).
    {
      "museBridge.relayUrl": "https://bridge.example.com",
      "museBridge.deviceId": "dev_…",
-     "museBridge.mode": "read-only"
+     "museBridge.mode": "read-only",
+     "museBridge.allowWrites": false // set true to let Muse propose writes (each still needs your local approval)
    }
    ```
 
@@ -104,9 +117,11 @@ with the new address automatically.
 - The device key lives in SecretStorage only. It is never written to
   settings or logs, and the log never contains file contents — only
   tool names, short argument summaries and outcomes.
-- The relay cannot raise this extension's permission mode; the MVP mode
-  is read-only, so a compromised relay or leaked Muse-side token still
-  cannot write files or run commands through this extension.
+- The relay cannot raise this extension's permission mode. Write tools
+  are off unless you enable `museBridge.allowWrites` locally, and each
+  write additionally needs your click on a local diff confirmation —
+  so a compromised relay or leaked Muse-side token still cannot write
+  files or run commands through this extension.
 - Revoke a device at any time on the relay
   (`DELETE /v1/devices/:id` with the admin token); its key stops working
   immediately.

@@ -1,8 +1,10 @@
 // Muse Bridge for VS Code — extension entry point.
 //
 // Connects this VS Code window to a muse-vscode-bridge relay the user
-// controls, answers read-only tool calls from their Muse (PROTOCOL.md),
-// and lets the user send tasks to Muse from the editor.
+// controls, answers tool calls from their Muse (PROTOCOL.md) —
+// read-only tools directly, write tools only through the local
+// confirmation in writeTools.ts — and lets the user send tasks to
+// Muse from the editor.
 //
 // The device key lives only in VS Code SecretStorage. It is never
 // written to settings, never logged, and never shown after entry.
@@ -12,6 +14,8 @@ import * as path from 'node:path';
 import { hostname } from 'node:os';
 import WebSocket from 'ws';
 import { dispatchTool } from './tools';
+import { createWriteHost, registerWriteDiffProvider } from './writeTools';
+import type { WriteHost } from './writeOps';
 import { resolveWorkspacePath } from './pathGuard';
 import { fetchDeviceSelf, getTask, listOwnTasks, registerDevice, submitTask } from './relayClient';
 import { defaultDeviceLabel, generateIdentity, hashDeviceKey } from './identity';
@@ -41,6 +45,10 @@ let reconnectTimer: NodeJS.Timeout | undefined;
 let reconnectDelayMs = 1_000;
 let secrets: vscode.SecretStorage;
 let panel: PanelProvider | undefined;
+/** Host for the Phase 2 write tools (gate + local confirmation +
+ *  workspace.fs). Created in activate(); the setting is read fresh on
+ *  every call, so toggling museBridge.allowWrites needs no reload. */
+let writeHost: WriteHost | undefined;
 /** Device id of a self-generated identity (kept in SecretStorage next
  *  to the key). The museBridge.deviceId setting, when set, wins — it
  *  belongs to the legacy admin-provisioned flow. */
@@ -419,7 +427,7 @@ async function handleMessage(socket: WebSocket, raw: string): Promise<void> {
     const args = (msg.args ?? {}) as Record<string, unknown>;
     log(`tool_call ${tool} call_id=${callId} args=${summarizeArgs(args)}`);
     try {
-      const result = await dispatchTool(tool, args);
+      const result = await dispatchTool(tool, args, writeHost);
       log(`tool_result ${tool} call_id=${callId} ok`);
       if (socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'tool_result', call_id: callId, ok: true, result }));
@@ -548,6 +556,12 @@ async function sendTask(): Promise<void> {
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel('Muse Bridge');
   secrets = context.secrets;
+  writeHost = createWriteHost();
+  context.subscriptions.push(registerWriteDiffProvider(), {
+    dispose: () => {
+      writeHost = undefined;
+    },
+  });
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
   statusBar.command = 'museBridge.connect';
   context.subscriptions.push(output, statusBar);
@@ -638,7 +652,10 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   const cfg = readConfig();
-  log(`Muse Bridge activated (mode: ${cfg.mode}; MVP is read-only)`);
+  const writes = vscode.workspace.getConfiguration('museBridge').get<boolean>('allowWrites') ?? false;
+  log(
+    `Muse Bridge activated (mode: ${cfg.mode}; write tools ${writes ? 'enabled — every write needs local confirmation' : 'disabled (museBridge.allowWrites is off)'})`,
+  );
   void (async () => {
     const key = await getDeviceKey();
     const storedId = await getStoredDeviceId();

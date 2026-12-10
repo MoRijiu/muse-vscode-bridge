@@ -1,15 +1,23 @@
-// The five MVP read-only tools (DESIGN.md §4). Every handler takes the
-// raw `args` object from a tool_call, validates it, and returns a
+// Tool dispatch (DESIGN.md §4). Every handler takes the raw `args`
+// object from a tool_call, validates it, and returns a
 // JSON-serialisable result. Handlers throw Error with a human-readable
 // message for tool-level failures; the caller turns that into
 // tool_result {ok:false, error}.
 //
+// The five MVP read-only tools live in this file. The Phase 2 write
+// tools (write_file, edit_file, delete_file) are dispatched to
+// writeOps.ts, which runs them through the museBridge.allowWrites gate
+// and a local diff confirmation (writeTools.ts) before anything
+// touches disk — they never execute without the WriteHost the entry
+// point supplies. There are still no execution tools (Phase 3).
+//
 // All file access is confined to the open workspace folders via
-// pathGuard. There are deliberately no write or execution tools here:
-// the MVP mode is read-only (DESIGN.md §5).
+// pathGuard.
 
 import * as vscode from 'vscode';
 import { isPathInside, resolveWorkspacePath, toWorkspaceRelative } from './pathGuard';
+import { dispatchWriteTool, isWriteTool, type WriteHost } from './writeOps';
+import { writeError, ERR_WRITES_DISABLED } from './writePlan';
 
 export const TOOL_NAMES = ['list_files', 'read_file', 'get_open_editors', 'get_diagnostics', 'search_text'] as const;
 
@@ -203,8 +211,18 @@ async function searchText(args: Args): Promise<unknown> {
   };
 }
 
-/** Dispatch one tool call. Throws on unknown tool or tool-level error. */
-export async function dispatchTool(name: string, args: Args): Promise<unknown> {
+/**
+ * Dispatch one tool call. Throws on unknown tool or tool-level error.
+ * Write tools route to writeOps and require the entry point's
+ * WriteHost; without one they fail closed with writes_disabled.
+ */
+export async function dispatchTool(name: string, args: Args, writeHost?: WriteHost): Promise<unknown> {
+  if (isWriteTool(name)) {
+    if (!writeHost) {
+      throw writeError(ERR_WRITES_DISABLED, 'write support is not initialised in this extension host');
+    }
+    return dispatchWriteTool(writeHost, name, args);
+  }
   switch (name) {
     case 'list_files':
       return listFiles(args);

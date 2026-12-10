@@ -195,6 +195,24 @@ class BridgeCliTest(unittest.TestCase):
         self.assertEqual(body["tool"], "list_files")
         self.assertNotIn("timeout_ms", body)
 
+    def test_call_write_tool_defaults_to_confirmation_window(self):
+        # A write call waits on the user approving a diff in VS Code,
+        # so bridge.py asks the relay for the full 330s window without
+        # being told; an explicit --timeout-ms still wins.
+        r = self.run_cli("call", "dev_1", "write_file",
+                         '{"path": "a.txt", "content": "hi"}')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, _, _, _, body = self.last_request()
+        self.assertEqual(body["tool"], "write_file")
+        self.assertEqual(body["timeout_ms"], 330000)
+        REQUESTS.clear()
+        r = self.run_cli("call", "dev_1", "edit_file",
+                         '{"path": "a.txt", "old_string": "a", "new_string": "b"}',
+                         "--timeout-ms", "5000")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, _, _, _, body = self.last_request()
+        self.assertEqual(body["timeout_ms"], 5000)
+
     def test_call_with_args_and_timeout(self):
         r = self.run_cli("call", "dev_1", "read_file",
                          '{"path": "src/a.ts"}', "--timeout-ms", "5000")

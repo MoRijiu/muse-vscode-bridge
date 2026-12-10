@@ -1,1 +1,1 @@
-{"compilerOptions":{"outDir":"out-test","rootDir":".","sourceMap":false},"exclude":["node_modules","out","out-test"],"extends":"./tsconfig.json","include":["src/pathGuard.ts","src/panelView.ts","src/relayClient.ts","src/identity.ts","test/**/*.ts"]}
+{"compilerOptions":{"outDir":"out-test","rootDir":".","sourceMap":false},"exclude":["node_modules","out","out-test"],"extends":"./tsconfig.json","include":["src/pathGuard.ts","src/panelView.ts","src/relayClient.ts","src/identity.ts","src/writePlan.ts","src/writeOps.ts","test/**/*.ts"]}
