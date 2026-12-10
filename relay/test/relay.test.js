@@ -1,0 +1,179 @@
+// End-to-end tests for the relay using a mock extension over WebSocket.
+// Run: npm test   (node --test)
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import WebSocket from 'ws';
+import { createRelay } from '../src/server.js';
+
+const ADMIN = 'admin-token-for-tests';
+const MUSE = 'muse-token-for-tests';
+
+let relay;
+let base;
+let deviceId;
+let deviceKey;
+let ws;
+
+async function api(method, path, { token, body } = {}) {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+before(async () => {
+  relay = createRelay({ adminToken: ADMIN, museToken: MUSE });
+  const addr = await relay.listen(0, '127.0.0.1');
+  base = `http://127.0.0.1:${addr.port}`;
+});
+
+after(async () => {
+  if (ws) ws.close();
+  await relay.close();
+});
+
+test('health is open, scoped endpoints reject wrong tokens', async () => {
+  const health = await api('GET', '/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.data.ok, true);
+
+  const forbidden = await api('GET', '/v1/inbox', { token: ADMIN });
+  assert.equal(forbidden.status, 403);
+
+  const noToken = await api('POST', '/v1/devices', { body: { label: 'x' } });
+  assert.equal(noToken.status, 403);
+});
+
+test('admin creates a device; key works once hashed, list never leaks it', async () => {
+  const created = await api('POST', '/v1/devices', { token: ADMIN, body: { label: 'test laptop' } });
+  assert.equal(created.status, 201);
+  deviceId = created.data.device_id;
+  deviceKey = created.data.device_key;
+  assert.ok(deviceKey.startsWith('mvb_'));
+
+  const list = await api('GET', '/v1/devices', { token: MUSE });
+  assert.equal(list.status, 200);
+  assert.equal(list.data.devices.length, 1);
+  assert.equal(list.data.devices[0].online, false);
+  assert.ok(!JSON.stringify(list.data).includes(deviceKey));
+  assert.ok(!('keyHash' in list.data.devices[0]));
+});
+
+test('mock extension connects and answers tool calls; idempotent replay', async () => {
+  ws = new WebSocket(`${base.replace('http', 'ws')}/v1/device/connect`, {
+    headers: { authorization: `Bearer ${deviceKey}` },
+  });
+  const hello = await new Promise((resolve, reject) => {
+    ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'hello') resolve(msg);
+      if (msg.type === 'tool_call') {
+        ws.send(
+          JSON.stringify({
+            type: 'tool_result',
+            call_id: msg.call_id,
+            ok: true,
+            result: { tool: msg.tool, echo: msg.args },
+          }),
+        );
+      }
+    });
+    ws.on('error', reject);
+  });
+  assert.equal(hello.device_id, deviceId);
+
+  const list = await api('GET', '/v1/devices', { token: MUSE });
+  assert.equal(list.data.devices[0].online, true);
+
+  const call = await api('POST', '/v1/tools/call', {
+    token: MUSE,
+    body: { device_id: deviceId, tool: 'read_file', args: { path: 'src/a.ts' }, call_id: 'call-fixed-1' },
+  });
+  assert.equal(call.status, 200);
+  assert.equal(call.data.ok, true);
+  assert.equal(call.data.result.echo.path, 'src/a.ts');
+
+  // Same call_id must not execute twice: close the socket first; a cached
+  // outcome is still returned even though the device is now offline.
+  ws.close();
+  ws = null;
+  await new Promise((r) => setTimeout(r, 100));
+  const replay = await api('POST', '/v1/tools/call', {
+    token: MUSE,
+    body: { device_id: deviceId, tool: 'read_file', args: { path: 'src/a.ts' }, call_id: 'call-fixed-1' },
+  });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.data.ok, true);
+
+  const offline = await api('POST', '/v1/tools/call', {
+    token: MUSE,
+    body: { device_id: deviceId, tool: 'read_file', args: { path: 'x' } },
+  });
+  assert.equal(offline.status, 503);
+  assert.equal(offline.data.error, 'device_offline');
+});
+
+test('task flow: device submits, muse claims once, result lands', async () => {
+  const created = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'explain main()', context: { file: 'src/main.ts' } },
+  });
+  assert.equal(created.status, 201);
+  const taskId = created.data.id;
+
+  const badScope = await api('POST', '/v1/tasks', { token: MUSE, body: { instruction: 'x' } });
+  assert.equal(badScope.status, 401);
+
+  const inbox = await api('GET', '/v1/inbox', { token: MUSE });
+  assert.equal(inbox.data.tasks.length, 1);
+  assert.equal(inbox.data.tasks[0].id, taskId);
+
+  const claim = await api('POST', `/v1/tasks/${taskId}/claim`, { token: MUSE });
+  assert.equal(claim.status, 200);
+  assert.equal(claim.data.status, 'claimed');
+
+  const claimAgain = await api('POST', `/v1/tasks/${taskId}/claim`, { token: MUSE });
+  assert.equal(claimAgain.status, 409);
+
+  const inboxAfter = await api('GET', '/v1/inbox', { token: MUSE });
+  assert.equal(inboxAfter.data.tasks.length, 0);
+
+  const result = await api('POST', `/v1/tasks/${taskId}/result`, {
+    token: MUSE,
+    body: { status: 'done', summary: 'main() bootstraps the app' },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.result.summary, 'main() bootstraps the app');
+
+  const fetched = await api('GET', `/v1/tasks/${taskId}`, { token: deviceKey });
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.data.status, 'done');
+});
+
+test('revoked device can no longer connect or submit', async () => {
+  const created = await api('POST', '/v1/devices', { token: ADMIN, body: { label: 'to revoke' } });
+  const id2 = created.data.device_id;
+  const key2 = created.data.device_key;
+  const revoked = await api('DELETE', `/v1/devices/${id2}`, { token: ADMIN });
+  assert.equal(revoked.status, 200);
+
+  const submit = await api('POST', '/v1/tasks', { token: key2, body: { instruction: 'x' } });
+  assert.equal(submit.status, 401);
+
+  await assert.rejects(
+    new Promise((resolve, reject) => {
+      const bad = new WebSocket(`${base.replace('http', 'ws')}/v1/device/connect`, {
+        headers: { authorization: `Bearer ${key2}` },
+      });
+      bad.on('open', () => resolve());
+      bad.on('error', reject);
+    }),
+  );
+});

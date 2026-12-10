@@ -1,0 +1,19 @@
+{
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "description": "Relay service for muse-vscode-bridge: device registry, task inbox, tool-call routing.",
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "main": "src/index.js",
+  "name": "@muse-vscode-bridge/relay",
+  "private": true,
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
