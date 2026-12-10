@@ -348,6 +348,7 @@ export function createRelay(config = {}) {
         created_at: now,
         claimed_at: null,
         progress: '',
+        progress_chunks: [],
         result: null,
         updated_at: now,
       };

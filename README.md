@@ -1,6 +1,6 @@
 # muse-vscode-bridge
 
-**Muse Bridge for VS Code** — let your Muse personal assistant work inside your local VS Code workspace through a relay you control — read-only by default, and file writes land only when you approve each one in a local diff.
+**Muse Bridge for VS Code** — let your Muse personal assistant work inside your local VS Code workspace through a relay you control — reads run directly, and every file write opens a local diff and lands only when you approve it.
 
 > Unofficial community project. Not affiliated with, endorsed by, or supported by Meta. "Muse" is a product of Meta Platforms, Inc.; this project only builds on publicly available Muse mechanisms (hooks, custom connectors / MCP, and the agent runtime).
 
@@ -30,7 +30,7 @@ This mirrors two mechanisms that already work in production elsewhere: Muse **ho
 
 ## Status
 
-🚀 **v0.6.1 — live and in daily use.** The bridge runs end-to-end against
+🚀 **v0.6.2 — live and in daily use.** The bridge runs end-to-end against
 real VS Code installs: tasks sent from the editor wake Muse, who reads
 the workspace through the relay and streams the answer back into the
 panel. See [docs/USAGE.md](docs/USAGE.md) for the user guide,
@@ -40,13 +40,14 @@ for every version are on the
 [Releases page](https://github.com/MoRijiu/muse-vscode-bridge/releases).
 
 1. ✅ Extension + relay + Muse-side hook/helper: list files, read files,
-   open editors, diagnostics, text search — read-only.
+   open editors, diagnostics, text search.
 2. ✅ Sidebar conversation panel (Codex-style): chat bubbles, read
    receipts, chunked streaming answers, configurable relay URL.
 3. ✅ Relay admin console at `/admin`; SQLite storage (`node:sqlite`).
-4. ✅ Write support (`write_file` / `edit_file` / `delete_file`) behind
-   the `museBridge.allowWrites` setting and a local diff confirmation
-   in VS Code — off by default, every change approved one by one.
+4. ✅ Write support (`write_file` / `edit_file` / `delete_file`) with a
+   local diff confirmation in VS Code — open by default (the
+   `museBridge.allowWrites` setting is the opt-out), every change
+   approved one by one.
 5. ⏳ Terminal commands behind an allowlist and local confirmation.
 
 ## Security model (non-negotiable)
@@ -95,7 +96,7 @@ MIT
 
 ## 简体中文
 
-**Muse Bridge for VS Code** — 让你自己的 Muse 个人助理通过你可控的中继服务，进入你本地 VS Code 的工作区干活——默认只读，写文件必须逐次由你在本地 diff 里点批准才落盘。
+**Muse Bridge for VS Code** — 让你自己的 Muse 个人助理通过你可控的中继服务，进入你本地 VS Code 的工作区干活——读取直接进行，写文件则逐次打开本地 diff、由你点批准才落盘。
 
 Muse 住在云端：有长期记忆、有自己的电脑、能跑定时任务和 hook，但它碰不到你电脑上正打开的代码。这个项目用三件套把两边连起来：
 
@@ -103,7 +104,7 @@ Muse 住在云端：有长期记忆、有自己的电脑、能跑定时任务和
 - **后端中继**：你自己可控的服务器，只做设备登记、任务收件箱和工具调用转发，代码只过路不落盘；
 - **Muse 侧脚本**：一个 hook 每几秒瞄一眼任务收件箱，空就静默，有任务才唤醒 Muse；被唤醒的 Muse 通过连接器调用插件的工具干活。
 
-设计细节见 [docs/DESIGN.md](docs/DESIGN.md)、线协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)、**使用说明见 [docs/USAGE.md](docs/USAGE.md)**，各版本安装包在 [Releases 页](https://github.com/MoRijiu/muse-vscode-bridge/releases)。**v0.6.1 已投入日常使用**：真实 VS Code 端到端联调通过，侧边栏对话面板（气泡、已读回执、分段流式、中继地址可配置）、relay 管理网页与 SQLite 存储均已上线；写文件已落地（设置开关 + 逐次本地 diff 确认，默认关），跑命令仍在规划中（白名单 + 本地确认）。
+设计细节见 [docs/DESIGN.md](docs/DESIGN.md)、线协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)、**使用说明见 [docs/USAGE.md](docs/USAGE.md)**，各版本安装包在 [Releases 页](https://github.com/MoRijiu/muse-vscode-bridge/releases)。**v0.6.2 已投入日常使用**：真实 VS Code 端到端联调通过，侧边栏对话面板（气泡、已读回执、分段流式、中继地址可配置）、relay 管理网页与 SQLite 存储均已上线；写文件已落地（默认开启、逐次本地 diff 确认，设置里可关），跑命令仍在规划中（白名单 + 本地确认）。
 
 > 非官方社区项目，与 Meta 无隶属、背书关系。
 

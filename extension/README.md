@@ -4,10 +4,9 @@
 
 Let your Muse personal assistant work inside the VS Code workspace on
 your own machine — listing and reading files, checking diagnostics,
-searching code, and, only if you opt in, proposing file changes that
-you approve one by one in a local diff. Everything runs through a
-relay **you** control; nothing listens on your machine and no port
-needs opening.
+searching code, and proposing file changes that you approve one by
+one in a local diff. Everything runs through a relay **you** control;
+nothing listens on your machine and no port needs opening.
 
 > **Unofficial community project.** Not affiliated with, endorsed by,
 > or supported by Meta or Microsoft. "Muse" is a product of Meta
@@ -51,7 +50,7 @@ the relay — its key stops working immediately.
 
 ## Tools
 
-Five read-only tools, always available:
+Five read tools, always available:
 
 | Tool | What it returns |
 | --- | --- |
@@ -61,7 +60,7 @@ Five read-only tools, always available:
 | `get_diagnostics` | Errors and warnings for the workspace or one file |
 | `search_text` | Literal text matches across the workspace (capped at 100) |
 
-Three write tools, **off by default**:
+Three write tools, **on by default**:
 
 | Tool | What it does |
 | --- | --- |
@@ -69,27 +68,31 @@ Three write tools, **off by default**:
 | `edit_file` | Replace a string that must match exactly once |
 | `delete_file` | Delete a file (trash first, permanent fallback) |
 
-Write tools exist only when you set `museBridge.allowWrites: true` —
-and even then, **every single change opens a diff in your VS Code and
-is applied only when you approve it** in the modal dialog (deletes
-confirm with path + size). No decision within five minutes, or a
-rejection, writes nothing. There is no auto-approve and no
-session-wide blanket approval. Writes are confined to the open
-workspace folders, are text-only, capped at 512 KB, and never touch
-`.git`. Terminal command execution does not exist yet; it is planned
-behind an allowlist plus local confirmation.
+Write tools are open by default — the safety mechanism is not a
+gate but the confirmation itself: **every single change opens a diff
+in your VS Code and is applied only when you approve it** in the
+modal dialog (deletes confirm with path + size). No decision within
+five minutes, or a rejection, writes nothing. There is no
+auto-approve and no session-wide blanket approval. If you want this
+device to refuse writes entirely, set `museBridge.allowWrites:
+false` — write calls then fail with `writes_disabled`. Writes are
+confined to the open workspace folders, are text-only, capped at
+512 KB, and never touch `.git`. Terminal command execution does not
+exist yet; it is planned behind an allowlist plus local confirmation.
 
 ## The panel
 
 The **Muse Bridge** activity-bar icon opens a chat panel: send a task
 (instruction plus the active file/selection as context), watch the
-answer stream in paragraph by paragraph, and read the history of this
+answer stream in delivery by delivery, and read the history of this
 device's tasks. Your messages render the Markdown you typed; Muse's
-answers arrive as one card per reply with safe Markdown rendering
-(tables, code blocks with copy / wrap-toggle buttons, quotes, task
-lists). **Enter** sends, **Shift+Enter** inserts a newline, and the
-composer can be dragged taller and shows a live Markdown preview while
-you type. A read receipt under your message tracks it: sent → read /
+answers arrive as one card per streamed delivery (the paragraphs
+inside one delivery stay together in its card, and the final result
+is a card of its own), with safe Markdown rendering (tables, code
+blocks with copy / wrap-toggle buttons, quotes, task lists).
+**Enter** sends, **Shift+Enter** inserts a newline, and the composer
+can be dragged taller and shows a live Markdown preview while you
+type. A read receipt under your message tracks it: sent → read /
 working → done.
 
 ## Install
@@ -119,7 +122,7 @@ setting — it reconnects automatically.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `museBridge.relayUrl` | `https://bridge.test.morijiu.cn` | Base URL of the relay this device connects to. Change it to use your own relay; the change disconnects and reconnects automatically. |
-| `museBridge.allowWrites` | `false` | Allow Muse to propose file writes. Off by default; even when on, every change still needs your local diff approval. |
+| `museBridge.allowWrites` | `true` | Allow Muse to write files. On by default; every change still needs your local diff approval. Set to `false` to make this device refuse all writes. |
 
 (The `museBridge.deviceId` setting belongs to a legacy,
 admin-provisioned pairing flow — leave it empty; self-registered
@@ -137,8 +140,9 @@ devices keep their id in SecretStorage.)
 - **The relay never persists code contents**, and logs contain only
   tool names, short argument summaries and outcomes — never file
   contents or keys.
-- **The relay cannot raise this extension's permissions.** Writes are
-  gated by a local setting plus a per-change local diff approval, so a
+- **The relay cannot raise this extension's permissions.** Reads run
+  directly; every write needs a per-change local diff approval (and
+  writes can be switched off entirely with a local setting), so a
   compromised relay or a leaked Muse-side token still cannot write
   files or run commands through this extension.
 
@@ -151,10 +155,10 @@ MIT
 ## 简体中文
 
 **Muse Bridge for VS Code** —— 让你自己的 Muse 个人助理进入你本地
-VS Code 的工作区干活：列文件、读代码、查诊断、搜文本；如果你主动
-打开写入开关，它还能提出改文件的方案，但每一处改动都必须先在本地
-diff 里由你亲手点批准才落盘。所有流量都经过一台**由你掌控**的中继
-服务；你的机器上不开任何监听端口。
+VS Code 的工作区干活：列文件、读代码、查诊断、搜文本，还能提出改
+文件的方案，但每一处改动都必须先在本地 diff 里由你亲手点批准才
+落盘。所有流量都经过一台**由你掌控**的中继服务；你的机器上不开
+任何监听端口。
 
 > **非官方社区项目。** 与 Meta、微软均无隶属、背书或支持关系。
 > “Muse”是 Meta Platforms, Inc. 的产品；本插件只使用 Muse 公开
@@ -195,7 +199,7 @@ diff 里由你亲手点批准才落盘。所有流量都经过一台**由你掌�
 
 ### 工具清单
 
-五个只读工具，随时可用：
+五个读工具，随时可用：
 
 | 工具 | 返回什么 |
 | --- | --- |
@@ -205,7 +209,7 @@ diff 里由你亲手点批准才落盘。所有流量都经过一台**由你掌�
 | `get_diagnostics` | 工作区或单个文件的错误与警告 |
 | `search_text` | 在工作区内按字面量搜文本（上限 100 条） |
 
-三个写工具，**默认关闭**：
+三个写工具，**默认开启**：
 
 | 工具 | 做什么 |
 | --- | --- |
@@ -213,23 +217,25 @@ diff 里由你亲手点批准才落盘。所有流量都经过一台**由你掌�
 | `edit_file` | 替换一处必须恰好出现一次的字符串 |
 | `delete_file` | 删除文件（先进回收站，失败再永久删除） |
 
-只有把 `museBridge.allowWrites` 设为 `true`，写工具才存在——而且
-即使打开，**每一处改动都会先在这台 VS Code 里打开 diff，只有你
-点批准才落盘**（删除会以弹窗列出路径和大小让你确认）。五分钟内
-没决定、或你点了拒绝，就什么都不写。没有自动批准，也没有“本会话
-全部同意”。写入只许落在已打开的工作区文件夹内、只许文本文件、
-上限 512 KB、永不碰 `.git`。执行终端命令目前不存在，规划中（白
-名单 + 本地确认）。
+写工具默认开启——把关的不是开关，而是确认本身：**每一处改动都
+会先在这台 VS Code 里打开 diff，只有你点批准才落盘**（删除会以
+弹窗列出路径和大小让你确认）。五分钟内没决定、或你点了拒绝，就
+什么都不写。没有自动批准，也没有“本会话全部同意”。如果你想让
+这台设备彻底拒绝写入，把 `museBridge.allowWrites` 设为 `false`
+即可——写调用会以 `writes_disabled` 失败。写入只许落在已打开的
+工作区文件夹内、只许文本文件、上限 512 KB、永不碰 `.git`。执行
+终端命令目前不存在，规划中（白名单 + 本地确认）。
 
 ### 对话面板
 
 点活动栏的 **Muse Bridge** 图标打开对话面板：发任务（指令会带上
 当前文件/选区作上下文），看答案一段段流式长出来，翻这台设备的
-历史任务。你发的消息会按你打的 Markdown 渲染；Muse 的每条回复是
-一张卡片，安全渲染 Markdown（表格、带复制/自动换行按钮的代码块、
-引用、任务列表等）。**Enter** 发送，**Shift+Enter** 换行；输入框
-可以拖高，打字时上方有实时 Markdown 预览。你发的消息下方有已读
-回执：已发送 → 已读 · 处理中 → 已完成。
+历史任务。你发的消息会按你打的 Markdown 渲染；Muse 的答案按
+“一段投递一张卡片”呈现（同一段里的段落同在一张卡里，最终结果
+单独成卡），安全渲染 Markdown（表格、带复制/自动换行按钮的代码
+块、引用、任务列表等）。**Enter** 发送，**Shift+Enter** 换行；
+输入框可以拖高，打字时上方有实时 Markdown 预览。你发的消息下方
+有已读回执：已发送 → 已读 · 处理中 → 已完成。
 
 ### 安装
 
@@ -255,7 +261,7 @@ diff 里由你亲手点批准才落盘。所有流量都经过一台**由你掌�
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
 | `museBridge.relayUrl` | `https://bridge.test.morijiu.cn` | 本设备要连接的中继地址。改成你自己的中继即可，改完自动断开重连。 |
-| `museBridge.allowWrites` | `false` | 是否允许 Muse 提出写文件请求。默认关闭；即使打开，每处改动仍须你在本地 diff 里批准。 |
+| `museBridge.allowWrites` | `true` | 是否允许 Muse 写文件。默认开启；每处改动仍须你在本地 diff 里批准。设为 `false` 可让这台设备拒绝一切写入。 |
 
 （`museBridge.deviceId` 是旧版管理员预置配对流程的设置，留空即可；
 自注册设备的编号存在 SecretStorage 里。）
@@ -269,9 +275,9 @@ diff 里由你亲手点批准才落盘。所有流量都经过一台**由你掌�
   监听。
 - **中继永不落盘代码内容**；日志只有工具名、简短参数摘要和结果，
   绝不含文件内容或密钥。
-- **中继无法给插件提权。** 写入由本地设置 + 逐次本地 diff 批准
-  双重把关，所以即使中继被攻破、或 Muse 侧令牌泄露，也没法借
-  这个插件写文件或跑命令。
+- **中继无法给插件提权。** 读取直接进行；写入则逐次都要本地
+  diff 批准（还可以用本地设置彻底关掉），所以即使中继被攻破、
+  或 Muse 侧令牌泄露，也没法借这个插件写文件或跑命令。
 
 ### 许可证
 

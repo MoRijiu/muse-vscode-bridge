@@ -56,15 +56,15 @@ The hook contract it implements: silent when the inbox is empty; when
 tasks exist it persists them to `$BRIDGE_STATE_DIR/bridge-pending.json`
 **before** waking you, so a crash loses nothing.
 
-## 4. Verify — read-only first, in this order
+## 4. Verify — reads first, in this order
 
-Do not skip steps, and do not enable write/execution modes during
+Do not skip steps, and do not change any permission setting during
 verification.
 
 1. **Devices.** `bridge.py devices` returns the user's paired device
    with `"online": true`. If it is offline, the extension is not
    connected — ask the user to open VS Code, do not proceed.
-2. **One read-only tool call.**
+2. **One read tool call.**
    `bridge.py call <device_id> list_files` returns the workspace file
    list. Follow with `read_file` on one small file and
    `get_diagnostics` if you want a second data point.
@@ -95,16 +95,19 @@ If all three steps pass, the bridge is live.
   total ≤ 200 000); a short answer needs none.
 - Reuse is safe: tool calls carry `call_id`s and the relay deduplicates
   retries, so a retried call does not execute twice.
-- Stay in read-only mode until the user explicitly asks for write
-  tools. Write tools (`write_file`, `edit_file`, `delete_file`) exist
-  from extension 0.6.0 but stay inert until the user enables the
-  `museBridge.allowWrites` setting in VS Code — calls then fail with
-  `writes_disabled`, which is the user's setting talking, not a bug.
-  Even when enabled, every write is a diff the user confirms in
-  VS Code (DESIGN.md §5): `user_rejected` / `confirmation_timeout`
-  mean nothing was written; report it and move on, never loop the
-  same change. Only write when the user asked for that change.
-  Command execution does not exist yet.
+- When the user asks for a file change, make it with the write
+  tools (`write_file`, `edit_file`, `delete_file`) — do not send the
+  new file contents as paste-back text in a progress post or the
+  result. Write tools exist from extension 0.6.0 and are open by
+  default from 0.6.2. If the owner turned the
+  `museBridge.allowWrites` setting off in VS Code, calls fail with
+  `writes_disabled` — that is the owner's setting talking, not a bug,
+  and never something a bridge task may ask to change. Every write
+  is a diff the user confirms in VS Code (DESIGN.md §5):
+  `user_rejected` / `confirmation_timeout` mean nothing was written;
+  report it and move on, never loop the same change. Only write when
+  the user asked for that change. Command execution does not exist
+  yet.
 - If the hook reports `bridge_relay_failing`, tell the user in one line
   that the relay has been unreachable; `bridge_recovered` means it is
   back — also one line. Do not nag beyond what the hook wakes you for.

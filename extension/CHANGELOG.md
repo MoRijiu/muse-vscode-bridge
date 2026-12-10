@@ -8,6 +8,51 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.6.2
+
+- **Composer drag is continuous now.** Dragging the composer taller
+  no longer snaps: the drag starts from the textarea's actual
+  rendered height and its floor is the one-line minimum the box can
+  already be (measured live, pinned in CSS as one line box), so
+  every pixel of pointer movement moves the box by exactly one
+  pixel, from the first pixel.
+- **Writes are open by default; the "read-only" framing is gone.**
+  `museBridge.allowWrites` now defaults to `true` — the per-change
+  local diff confirmation remains the safety mechanism, and setting
+  it to `false` is the explicit opt-out (`writes_disabled`). The
+  `museBridge.mode` setting is deprecated and ignored. Panel copy,
+  listing strings and docs now describe read tools + write tools,
+  and the Muse-side docs instruct the agent to make requested file
+  changes with the write tools instead of posting paste-back text.
+- **One card per delivery.** The relay now stores the ordered
+  `progress_chunks` list alongside the joined progress text, and the
+  panel renders one card per streamed delivery — blocks inside one
+  delivery stay together, and the final result is one more card of
+  its own (skipped when it repeats the streamed text verbatim).
+  Tasks from older relays keep the single-card shape.
+- **A dressed-up working indicator.** The bare "..." is now a
+  pulsing dot, a rotating generic status phrase （正在思考… / 正在
+  读取文件… / …), and an elapsed-time readout, inside the card
+  being written, which breathes with a soft glow while active.
+
+- **输入框拖拽不再跳变。** 拖高输入框时不再“咔”地跳一截：拖拽从
+  文本域的实际渲染高度起步，下限就是它本身能到的单行最小高度
+  （实时测量、CSS 同步钉死为一行），指针移动多少像素，框就变
+  多少像素，从第一像素起连续。
+- **写入默认开启，“只读”说法全面退场。** `museBridge.allowWrites`
+  默认改为 `true`——把关的是逐次本地 diff 确认本身；设为 `false`
+  是明确的退出开关（`writes_disabled`）。`museBridge.mode` 设置
+  已弃用、会被忽略。面板文案、商店文案与文档统一改称读工具 +
+  写工具；Muse 侧文档也明确要求：用户要改文件时用写工具落地，
+  不再发“复制粘贴版”全文。
+- **一段投递一张卡。** 中继在拼接全文之外新增保存有序的
+  `progress_chunks` 投递列表，面板按投递分卡呈现——同一段里的
+  段落同在一张卡里，最终结果单独成卡（若与流式全文一字不差则
+  不重复成卡）。旧中继的任务保持单卡形态。
+- **工作指示美化。** 干巴巴的“...”换成呼吸圆点 + 轮换的通用
+  状态文案（正在思考… / 正在读取文件… / …）+ 已用时间，放在
+  正在写的那张卡里，卡片本身带一层柔和的呼吸光晕。
+
 ## 0.6.1
 
 - **Device identity is generated automatically — no fill-in pairing.**

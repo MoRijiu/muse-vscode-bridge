@@ -18,12 +18,16 @@ import {
   hasInProgressTask,
   isNearBottom,
   clampComposerHeight,
+  dragComposerHeight,
+  finalCardTexts,
+  formatElapsed,
   nextCodeWrap,
   parseInline,
   parseMarkdownLite,
   parseTableSeparator,
   planBlockAppend,
   pollIntervalMs,
+  prepareChunkCards,
   prepareStreamRender,
   prepareTaskItems,
   receiptForStatus,
@@ -32,10 +36,14 @@ import {
   splitTableRow,
   toConversationOrder,
   userChatTime,
+  workingPhraseAt,
+  COMPOSER_MIN_HEIGHT_PX,
   DEFAULT_RELAY_URL,
   FOOTER_REASON_CAP,
   POLL_FAST_MS,
   POLL_SLOW_MS,
+  WORKING_PHRASES,
+  WORKING_PHRASE_MS,
 } from '../src/panelView';
 
 test('escapeHtml escapes all markup-significant characters', () => {
@@ -543,6 +551,155 @@ test('prepareTaskItems exposes settled blocks and tail while claimed', () => {
   assert.equal(queued.streamTail, '');
 });
 
+test('prepareChunkCards parses finished deliveries whole and streams only the last', () => {
+  const cards = prepareChunkCards(['## Plan\n\nfirst section', 'second sect'], true);
+  assert.equal(cards.length, 2);
+  // A finished delivery is parsed whole — its last block is NOT left
+  // as a plain-text tail just because it has no trailing blank line.
+  assert.equal(cards[0].tail, '');
+  assert.deepEqual(cards[0].settledBlocks, parseMarkdownLite('## Plan\n\nfirst section'));
+  // The last delivery is still being written: stream split applies.
+  assert.deepEqual(cards[1], { settledBlocks: [], tail: 'second sect' });
+  // Not streaming (final pass): the last chunk parses whole too.
+  const finalCards = prepareChunkCards(['a\n\nb'], false);
+  assert.deepEqual(finalCards, [{ settledBlocks: parseMarkdownLite('a\n\nb'), tail: '' }]);
+  assert.deepEqual(prepareChunkCards([], true), [], 'no deliveries, no cards');
+});
+
+test('finalCardTexts: one card per delivery, result card unless it repeats the stream', () => {
+  const chunks = ['Section one.', 'Section two.'];
+  const progress = 'Section one.\n\nSection two.';
+  // A distinct result summary is its own card after the deliveries.
+  assert.deepEqual(finalCardTexts('all done', progress, chunks),
+    ['Section one.', 'Section two.', 'all done']);
+  // A result identical to the accumulated deliveries adds NO card —
+  // the user already watched exactly that text stream in.
+  assert.deepEqual(finalCardTexts(progress, progress, chunks), chunks);
+  // No summary at all: just the deliveries.
+  assert.deepEqual(finalCardTexts('', progress, chunks), chunks);
+  // Content-free deliveries never become empty cards.
+  assert.deepEqual(finalCardTexts('only result', '', ['', '  ']), ['only result']);
+});
+
+test('prepareTaskItems renders one card per delivery when chunk data exists', () => {
+  const chunks = ['## Plan\n\nfirst section', 'second section'];
+  const progress = chunks.join('\n\n');
+  const [claimed] = prepareTaskItems([
+    {
+      id: 'c1', instruction: 'work', status: 'claimed', created_at: '2026-12-10T01:00:00Z',
+      progress, progress_chunks: chunks, result: null,
+    },
+  ]);
+  assert.equal(claimed.hasChunkData, true);
+  assert.equal(claimed.streamCards.length, 2, 'two deliveries, two streaming cards');
+  assert.deepEqual(claimed.streamCards[0].settledBlocks, parseMarkdownLite(chunks[0]),
+    'blocks inside one delivery stay together in its card');
+  assert.equal(claimed.streamCards[1].tail, 'second section', 'the live delivery keeps its tail');
+
+  // Finished: the deliveries stay separate cards; a distinct summary
+  // is one more card…
+  const [done] = prepareTaskItems([
+    {
+      id: 'c2', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z',
+      progress, progress_chunks: chunks, result: { status: 'done', summary: 'wrapped up' },
+    },
+  ]);
+  assert.equal(done.answerCards.length, 3, 'two deliveries + the result card');
+  assert.deepEqual(done.answerCards[0], parseMarkdownLite(chunks[0]));
+  assert.deepEqual(done.answerCards[1], parseMarkdownLite(chunks[1]));
+  assert.deepEqual(done.answerCards[2], parseMarkdownLite('wrapped up'));
+
+  // …but a summary that repeats the whole streamed answer does not
+  // duplicate it into another card.
+  const [doneEcho] = prepareTaskItems([
+    {
+      id: 'c3', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z',
+      progress, progress_chunks: chunks, result: { status: 'done', summary: progress },
+    },
+  ]);
+  assert.equal(doneEcho.answerCards.length, 2, 'identical result text is not duplicated');
+});
+
+test('prepareTaskItems without chunk data keeps the single-card fallback', () => {
+  // Older relays omit progress_chunks entirely: the whole reply is
+  // one card (v0.5.4 behaviour), streamed via the legacy whole-text
+  // split, and the summary never becomes a second card.
+  const [claimed] = prepareTaskItems([
+    {
+      id: 'o1', instruction: 'work', status: 'claimed', created_at: '2026-12-10T01:00:00Z',
+      progress: 'one\n\ntwo', result: null,
+    },
+  ]);
+  assert.equal(claimed.hasChunkData, false);
+  assert.equal(claimed.streamCards.length, 1, 'the whole stream is a single card');
+  const [done] = prepareTaskItems([
+    {
+      id: 'o2', instruction: 'work', status: 'done', created_at: '2026-12-10T01:00:00Z',
+      progress: 'one\n\ntwo', result: { status: 'done', summary: 'a different summary' },
+    },
+  ]);
+  assert.equal(done.hasChunkData, false);
+  assert.equal(done.answerCards.length, 1, 'single card, streamed body kept');
+  assert.deepEqual(done.answerCards[0], done.answerBlocks);
+  // An explicitly empty chunk list IS chunk data (new relay, no
+  // deliveries yet) — not the legacy fallback.
+  const [fresh] = prepareTaskItems([
+    {
+      id: 'o3', instruction: 'work', status: 'claimed', created_at: '2026-12-10T01:00:00Z',
+      progress: '', progress_chunks: [], result: null,
+    },
+  ]);
+  assert.equal(fresh.hasChunkData, true);
+  assert.deepEqual(fresh.streamCards, []);
+});
+
+test('workingPhraseAt rotates the generic phrases on a fixed cadence', () => {
+  assert.ok(WORKING_PHRASES.length >= 3, 'several phrases to rotate through');
+  assert.equal(workingPhraseAt(0), WORKING_PHRASES[0]);
+  assert.equal(workingPhraseAt(WORKING_PHRASE_MS - 1), WORKING_PHRASES[0]);
+  assert.equal(workingPhraseAt(WORKING_PHRASE_MS), WORKING_PHRASES[1]);
+  assert.equal(
+    workingPhraseAt(WORKING_PHRASE_MS * WORKING_PHRASES.length),
+    WORKING_PHRASES[0],
+    'rotation wraps around',
+  );
+  assert.equal(workingPhraseAt(-5), WORKING_PHRASES[0], 'negative elapsed clamps to the first phrase');
+});
+
+test('formatElapsed renders m:ss with clamped, floored input', () => {
+  assert.equal(formatElapsed(0), '0:00');
+  assert.equal(formatElapsed(7_400), '0:07');
+  assert.equal(formatElapsed(59_999), '0:59');
+  assert.equal(formatElapsed(60_000), '1:00');
+  assert.equal(formatElapsed(83_000), '1:23');
+  assert.equal(formatElapsed(3_723_000), '62:03');
+  assert.equal(formatElapsed(-1), '0:00');
+  assert.equal(formatElapsed(Number.NaN), '0:00');
+});
+
+test('v0.6.2: the working indicator carries phrase, elapsed and a glowing card', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // Phrase + elapsed readout live inside the indicator, driven by a
+  // shared ticker that only runs while something is claimed.
+  assert.ok(html.includes('activity-phrase'), 'rotating phrase element');
+  assert.ok(html.includes('activity-elapsed'), 'elapsed readout element');
+  for (const phrase of WORKING_PHRASES) {
+    assert.ok(html.includes(phrase), `phrase ${phrase} ships in the webview`);
+  }
+  assert.ok(html.includes('workingPhraseAt'), 'webview mirrors the phrase rotation');
+  assert.ok(html.includes('formatElapsed'), 'webview mirrors the elapsed format');
+  assert.ok(html.includes('setInterval(tickWorking, 500)'), 'one shared 500ms ticker');
+  assert.ok(html.includes('clearInterval(workingTimer)'), 'the ticker stops when nothing works');
+  // The indicator lives in the card being written (the tail area of
+  // the last card) — settled cards are never re-rendered for it.
+  assert.ok(html.includes('lastCard.card.appendChild(rec.activity)'),
+    'indicator moves into the current card only');
+  assert.match(html, /\.assistant-card\.working \{[^}]*animation: cardGlow/,
+    'the working card carries the subtle glow accent');
+  assert.match(html, /\.activity-elapsed \{[^}]*font-variant-numeric: tabular-nums/,
+    'the elapsed readout does not jitter as digits change');
+});
+
 test('formatChatTime shows HH:mm on the same day and M月D日 HH:mm otherwise', () => {
   // All values are built from local components and compared against a
   // fixed local `now`, so the expectations hold in any timezone.
@@ -867,7 +1024,8 @@ test('buildPanelHtml has chat bubbles, receipts and the settings gear', () => {
   assert.ok(html.includes('Enter 发送 · Shift+Enter 换行'), 'composer key hint');
   assert.ok(html.includes('stream-text'), 'streaming tail text node');
   assert.ok(html.includes('planBlockAppend'), 'webview appends settled blocks per the block plan');
-  assert.ok(html.includes('streamSettledBlocks'), 'webview consumes the host stream plan');
+  assert.ok(html.includes('streamCards'), 'webview consumes the host per-delivery card plan');
+  assert.ok(html.includes('answerCards'), 'webview consumes the host final card plan');
   assert.ok(html.includes('Relay: '), 'header meta shows the configured relay');
 });
 
@@ -886,42 +1044,45 @@ test('buildPanelHtml shows chat time lines above the bubbles, no hover chips', (
   assert.ok(!/:hover \.time-line/.test(html), 'time lines are not hover-revealed');
 });
 
-test('buildPanelHtml renders one assistant card per reply, blocks inside it', () => {
+test('buildPanelHtml renders one assistant card per delivery, blocks inside it', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
-  // v0.5.4 granularity correction: v0.5.2/v0.5.3 made every block
-  // its own card, fragmenting one reply into many cards. The card
-  // is now created exactly once per turn (in createTurn)…
+  // v0.6.2 granularity: v0.5.2/v0.5.3 made every block its own card
+  // (too fine) and v0.5.4 merged a whole reply into one card (too
+  // coarse). Cards are now per DELIVERY — created on demand by the
+  // createCard factory as deliveries arrive, stacked in cardsBox…
   assert.ok(html.includes('assistant-card'), 'assistant card style');
-  assert.ok(!html.includes('assistant-stack'), 'the per-block stack is gone');
+  assert.ok(html.includes('assistant-cards'), 'the per-delivery card stack exists');
+  assert.ok(!html.includes('assistant-stack'), 'the per-block stack stays gone');
   assert.ok(!html.includes('assistant-bubble'), 'no per-block bubble class remains');
   assert.ok(!html.includes('addAssistantBubble'), 'no per-block bubble factory remains');
-  assert.equal(html.split("el('div', 'assistant-card')").length - 1, 1,
-    'exactly one card element is created per turn');
-  // …and settled blocks append INTO that card's persistent .answer
-  // box, in order, through the single append helper.
-  assert.ok(html.includes('appendAnswerBlock'), 'blocks append through one helper');
-  assert.ok(html.includes('renderBlocks(rec.answerBox, [block])'),
-    'blocks render into the card’s answer box, in order');
+  assert.ok(html.includes('function createCard(rec)'), 'cards are born in one factory');
+  assert.ok(html.includes("el('div', 'assistant-card')"), 'the factory builds card elements');
+  assert.ok(html.includes('ensureCards(rec,'), 'the stack grows to the delivery count');
+  // …and settled blocks append INTO their own delivery's card, in
+  // order, through the single per-card sync helper.
+  assert.ok(html.includes('syncCardBlocks'), 'blocks append through one per-card helper');
+  assert.ok(html.includes('renderBlocks(crec.answerBox, [blocks[i]])'),
+    'blocks render into their card’s answer box, in order');
 });
 
-test('v0.5.4: streaming prefixes and the final answer share the one card', () => {
+test('v0.6.2: streaming prefixes and the final answer share their delivery cards', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
-  // Both the claimed (streaming) path and the done/failed path
-  // append through appendAnswerBlock — neither creates a card, so a
-  // multi-block answer streamed in prefixes and the final answer
-  // all live in the same single card.
-  assert.equal(html.split('appendAnswerBlock(rec, blocks[i])').length - 1, 2,
-    'streaming and final paths both append into the same card');
-  // A reset only empties the card's answer box in place; the card
-  // itself is never removed or recreated mid-stream.
-  assert.ok(html.includes("rec.answerBox.textContent = ''"),
-    'reset empties the answer box in place');
-  assert.ok(html.includes('rec.card.style.display'),
+  // Both the claimed (streaming) path and the done/failed path sync
+  // through syncCardBlocks, card by card — a delivery streamed in
+  // prefixes and its final parse live in the same card, and the
+  // result only ever appends one more card at the end.
+  assert.ok(html.includes('syncCardBlocks(crec, sc.settledBlocks'),
+    'the streaming path syncs into the per-delivery cards');
+  assert.ok(html.includes('syncCardBlocks(crec, blocks'),
+    'the final path syncs into the same per-delivery cards');
+  // A per-card reset only empties that card's answer box in place.
+  assert.ok(html.includes("crec.answerBox.textContent = ''"),
+    'reset empties the card’s answer box in place');
+  assert.ok(html.includes('crec.card.style.display'),
     'card visibility is toggled, never rebuilt');
-  // Cards are born in createTurn, which runs once per task id
-  // (turns are keyed by id) — two tasks, two cards.
+  // Turns are still keyed by task id — two tasks, two turns.
   assert.ok(html.includes('turns.set(t.id, rec)'), 'turns are keyed by task id');
-  assert.ok(html.includes('rec = createTurn(t)'), 'one turn (and its one card) per task');
+  assert.ok(html.includes('rec = createTurn(t)'), 'one turn per task');
 });
 
 test('buildPanelHtml renders pipe tables as real tables', () => {
@@ -1055,7 +1216,7 @@ test('buildPanelHtml has the conversation layout: stream, composer, chip', () =>
   assert.ok(html.includes('id="refreshBtn"'), 'header refresh action');
   assert.ok(html.includes('id="toggleBtn"'), 'header connect/disconnect action');
   assert.ok(html.includes('Ask Muse to work on this workspace…'), 'composer placeholder');
-  assert.ok(html.includes('answerBlocks'), 'assistant turns render parsed markdown blocks');
+  assert.ok(html.includes('answerCards'), 'assistant turns render the per-card parsed blocks');
   assert.ok(html.includes('toggleConnection'), 'toggle button posts to the host');
 });
 
@@ -1063,8 +1224,9 @@ test('v0.5.3: the assistant card uses the full conversation width', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
   // The v0.5.2 stack capped itself at 88% and every bubble capped at
   // 88% of that — replies left a wide dead margin on the right. The
-  // single card (v0.5.4) stretches the full width instead.
-  assert.match(html, /\.assistant-card \{[^}]*align-self: stretch/);
+  // card stack (v0.5.4, per-delivery since v0.6.2) stretches the full
+  // width instead, and each card in it is full width too.
+  assert.match(html, /\.assistant-cards \{[^}]*align-self: stretch/);
   assert.match(html, /\.assistant-card \{[^}]*margin-right: 4px/);
   assert.ok(!/\.assistant-card \{[^}]*max-width/.test(html), 'card has no width cap');
   // User bubbles keep their content-hugging cap.
@@ -1182,11 +1344,55 @@ test('nextCodeWrap toggles the code-block wrap state', () => {
   assert.equal(nextCodeWrap(true), false);
 });
 
-test('clampComposerHeight keeps drags between ~3 rows and 60% of the panel', () => {
-  assert.equal(clampComposerHeight(10, 800), 64, 'min height wins');
+test('clampComposerHeight floors at the one-line minimum, not a hidden larger one', () => {
+  // The floor is the smallest height the textarea can already be
+  // (one line). The old 64px floor was larger than the auto-grown
+  // one-line height, so the first drag movement snapped the box up.
+  assert.equal(COMPOSER_MIN_HEIGHT_PX, 20, 'nominal one-line floor');
+  assert.equal(clampComposerHeight(10, 800), COMPOSER_MIN_HEIGHT_PX, 'min height wins');
   assert.equal(clampComposerHeight(200, 800), 200, 'in-range heights pass through');
   assert.equal(clampComposerHeight(9999, 800), 480, 'max is 60% of the panel height');
-  assert.equal(clampComposerHeight(Number.NaN, 800), 64, 'non-finite input falls back to the min');
+  assert.equal(clampComposerHeight(Number.NaN, 800), COMPOSER_MIN_HEIGHT_PX,
+    'non-finite input falls back to the min');
+  // A measured floor (the webview measures its own) replaces the
+  // nominal one — and a bogus measurement falls back to it.
+  assert.equal(clampComposerHeight(5, 800, 26), 26, 'measured floor wins');
+  assert.equal(clampComposerHeight(5, 800, 0), COMPOSER_MIN_HEIGHT_PX, 'zero floor ignored');
+  assert.equal(clampComposerHeight(5, 800, Number.NaN), COMPOSER_MIN_HEIGHT_PX, 'NaN floor ignored');
+});
+
+test('dragComposerHeight is continuous: no snap at drag start, exact px per px', () => {
+  const min = COMPOSER_MIN_HEIGHT_PX;
+  // Zero movement returns the ACTUAL start height unchanged — even
+  // when that height is below the old 64px floor (the snap case:
+  // starting a drag from the one-line auto height jumped to 64).
+  assert.equal(dragComposerHeight(min, 0, 800), min, 'no snap at the floor');
+  assert.equal(dragComposerHeight(37, 0, 800), 37, 'no snap mid-range');
+  // N px of pointer movement changes the height by exactly N px,
+  // from the first pixel, in both directions.
+  assert.equal(dragComposerHeight(37, 1, 800), 38, 'first pixel up moves exactly 1px');
+  assert.equal(dragComposerHeight(37, -1, 800), 36, 'first pixel down moves exactly 1px');
+  assert.equal(dragComposerHeight(37, 53, 800), 90, 'larger moves are exact too');
+  assert.equal(dragComposerHeight(200, -40, 800), 160, 'shrinking is exact too');
+  // The bounds still apply: the measured floor below, 60% above.
+  assert.equal(dragComposerHeight(37, -100, 800), min, 'floor is the one-line minimum');
+  assert.equal(dragComposerHeight(37, -100, 800, 26), 26, 'floor is the measured minimum');
+  assert.equal(dragComposerHeight(400, 200, 800), 480, 'ceiling is 60% of the panel');
+});
+
+test('v0.6.2: the composer drag measures its start height and floor live', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // The drag starts from the textarea's ACTUAL rendered height…
+  assert.ok(html.includes('textarea.getBoundingClientRect().height'),
+    'drag start height is the rendered height at pointerdown');
+  // …with the floor measured from the box itself (CSS pins it to one
+  // line), never a hard-coded larger minimum.
+  assert.ok(html.includes('measureComposerMinHeight'), 'the floor is measured, not assumed');
+  assert.ok(html.includes("textarea.style.height = '0px'"), 'the probe requests the minimum');
+  assert.match(html, /\.composer textarea \{[^}]*min-height: 1\.4em/,
+    'CSS pins the same one-line floor the clamp uses');
+  assert.ok(!html.includes('const min = 64'), 'the old fixed 64px floor is gone');
+  assert.ok(html.includes('dragComposerHeight('), 'the webview mirrors the pure drag helper');
 });
 
 test('v0.5.3: settled code blocks carry copy and wrap-toggle buttons', () => {

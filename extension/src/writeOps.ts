@@ -79,7 +79,7 @@ async function prepareTarget(host: WriteHost, args: Args): Promise<PreparedTarge
   if (!host.writesEnabled()) {
     throw writeError(
       ERR_WRITES_DISABLED,
-      'write tools are disabled on this device — the user must enable the museBridge.allowWrites setting first',
+      'writes are turned off on this device — the museBridge.allowWrites setting is off',
     );
   }
   const requested = asRequiredString(args, 'path');
