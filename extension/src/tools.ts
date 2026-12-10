@@ -7,10 +7,11 @@
 // The five read tools live in this file. The write tools
 // (write_file, edit_file, delete_file) are dispatched to
 // writeOps.ts, which runs them through the museBridge.allowWrites
-// opt-out and a local diff confirmation (writeTools.ts) before
-// anything touches disk — they never execute without the WriteHost
-// the entry point supplies. There are still no execution tools
-// (Phase 3).
+// opt-out and the owner's write-approval mode (writeTools.ts /
+// writeUi.ts: a panel confirmation card in ask mode, immediate
+// application in auto mode) before anything touches disk — they
+// never execute without the WriteHost the entry point supplies.
+// There are still no execution tools (Phase 3).
 //
 // All file access is confined to the open workspace folders via
 // pathGuard.

@@ -15,6 +15,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE_PY = os.path.join(HERE, "..", "bin", "bridge.py")
 TOKEN = "test-muse-token"
 
+# The conversation history a continuous-conversation task carries;
+# the stub relay returns it on inbox/claim so the tests can pin that
+# bridge.py surfaces it untouched.
+HISTORY = [
+    {"role": "user", "text": "earlier question"},
+    {"role": "assistant", "text": "earlier answer"},
+]
+
 REQUESTS = []  # (method, path, authorization, user_agent, parsed_body)
 
 
@@ -36,9 +44,11 @@ class StubRelay(BaseHTTPRequestHandler):
         elif self.path == "/v1/devices":
             payload, status = {"devices": [{"device_id": "dev_1", "online": True}]}, 200
         elif self.path == "/v1/inbox":
-            payload, status = {"tasks": [{"id": "task_1", "status": "queued"}]}, 200
+            payload, status = {"tasks": [{"id": "task_1", "status": "queued",
+                                          "history": HISTORY}]}, 200
         elif self.path == "/v1/tasks/task_1/claim":
-            payload, status = {"id": "task_1", "status": "claimed"}, 200
+            payload, status = {"id": "task_1", "status": "claimed",
+                                "history": HISTORY}, 200
         elif self.path == "/v1/tasks/task_1/result":
             payload, status = {"id": "task_1", "status": body["status"],
                                 "result": {"summary": body["summary"]}}, 200
@@ -122,6 +132,19 @@ class BridgeCliTest(unittest.TestCase):
         method, path, auth, _, _ = self.last_request()
         self.assertEqual((method, path), ("POST", "/v1/tasks/task_1/claim"))
         self.assertEqual(auth, f"Bearer {TOKEN}")
+
+    def test_history_surfaces_in_inbox_and_claim_output(self):
+        # A continuous-conversation task's history must reach the
+        # agent verbatim: the inbox listing shows it (so the woken
+        # agent can read the conversation before claiming), and the
+        # claim response carries it too.
+        r = self.run_cli("inbox")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["tasks"][0]["history"], HISTORY)
+        REQUESTS.clear()
+        r = self.run_cli("claim", "task_1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["history"], HISTORY)
 
     def test_result(self):
         r = self.run_cli("result", "task_1", "done", "all fixed")

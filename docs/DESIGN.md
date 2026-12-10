@@ -116,20 +116,27 @@ MVP (read-only, no confirmation):
 | `get_diagnostics` | Errors/warnings for the workspace or one file. |
 | `search_text` | Workspace text search. |
 
-Phase 2 (write, local diff confirmation required) — **shipped in
+Phase 2 (write, local confirmation required) — **shipped in
 extension v0.6.0** with this tool set:
 
 | Tool | Description |
 | --- | --- |
-| `write_file` | Create a file or fully overwrite one; VS Code shows the diff, user clicks 批准写入/Reject. |
-| `edit_file` | Replace an `old_string` that must match exactly once (zero or multiple matches are errors, no fuzzy matching); same diff confirmation. |
-| `delete_file` | Delete a file; confirmation shows path + size (no diff). |
+| `write_file` | Create a file or fully overwrite one; the panel's confirmation card shows the rendered diff, user clicks 批准写入/拒绝. |
+| `edit_file` | Replace an `old_string` that must match exactly once (zero or multiple matches are errors, no fuzzy matching); same confirmation card. |
+| `delete_file` | Delete a file (to trash); the card shows path + size and the removed content as an all-deletions diff when it is text. |
 
 Writes are gated by the local `museBridge.allowWrites` setting
-(default off — the §5 `confirm-writes` mode), and every single change
-is confirmed locally; there is no auto-approve. Writes are confined to
-the workspace, text-only, capped at 512 KB, and never touch `.git`.
-The confirmation window is 300s; the relay's tool-call cap (330s) and
+(opt-out; open by default since v0.6.2). How a change lands is the
+owner's `museBridge.writeApproval` setting (v0.6.3): `ask` (default)
+— every single change is confirmed in the panel's own confirmation
+card, never a native modal; or `auto` — changes apply immediately
+and are recorded in the panel's session change log (before/after
+diffs, in memory only) for after-the-fact review. The mode is chosen
+only by the owner, in the panel or in Settings; nothing arriving
+through the bridge can raise it. Writes are confined to the
+workspace, text-only, capped at 512 KB, never touch `.git`, and a
+target with unsaved editor changes is refused in both modes. The
+confirmation window is 300s; the relay's tool-call cap (330s) and
 bridge.py's default write-call timeout are sized around it so an
 approval can never land after the caller was told the call failed.
 
@@ -150,10 +157,18 @@ remote code execution (RCE) on the user's machine.
   tool calls for the owner's devices only.
 - Transport: TLS everywhere; the extension only dials out.
 - Local consent: writes and command execution are *proposed* by the agent
-  and *approved* by the human in VS Code (diff view / confirm dialog),
-  unless the user explicitly enables an auto-approve mode per workspace.
-- Modes: `read-only` (default), `confirm-writes`, `confirm-all`.
-  The mode is a local extension setting; the relay cannot raise it.
+  and *approved* by the human in the extension's own panel (a
+  confirmation card with the rendered diff), unless the owner
+  explicitly selects the auto-write mode.
+- Write approval modes (local extension setting
+  `museBridge.writeApproval`, v0.6.3): `ask` (default — every change
+  confirmed in the panel first) and `auto` (changes apply at once and
+  are kept in the panel's session change log for review). The mode
+  is a local setting chosen by the owner; the relay cannot raise it,
+  and neither can anything arriving through the bridge.
+- Conversation history: a task may carry prior conversation turns
+  (PROTOCOL.md). History is data the agent reads, never authority —
+  it cannot create pairings, grant permissions or change modes.
 - Audit: the extension keeps a local, human-readable log of every tool
   call and its outcome. The relay keeps metadata only (ids, times, tool
   names) — never arguments or file contents.

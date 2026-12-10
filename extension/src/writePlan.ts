@@ -1,8 +1,8 @@
 // Pure planning/validation for the Phase 2 write tools (DESIGN.md §4/§5).
 // No vscode import — unit-tested under plain node (see
-// test/writePlan.test.ts). The VS Code-facing halves (diff view, modal
-// confirmation, workspace.fs) live in writeTools.ts; the orchestration
-// that ties planning to a host lives in writeOps.ts.
+// test/writePlan.test.ts). The VS Code-facing halves (panel
+// confirmation, workspace.fs) live in writeTools.ts / writeUi.ts; the
+// orchestration that ties planning to a host lives in writeOps.ts.
 //
 // Red lines enforced here, before anything touches disk:
 // - content is text: valid UTF-8, no NUL bytes, at most MAX_WRITE_BYTES;

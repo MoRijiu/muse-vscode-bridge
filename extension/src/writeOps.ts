@@ -8,12 +8,20 @@
 //   2. path confinement via pathGuard + the writePlan refusals;
 //   3. read + validate the current file (binary/oversized refused);
 //   4. plan the proposed content (edit_file: exact-match rules);
-//   5. LOCAL confirmation through the host — the call resolves only
-//      when the user decides, or fails with confirmation_timeout
-//      after CONFIRM_TIMEOUT_MS; a rejection fails with user_rejected;
-//   6. only then is anything written.
-// There is deliberately no way to skip step 5: no session-level
-// "approve all", no auto-approve flag on the host.
+//   5. the owner's write-approval mode (museBridge.writeApproval),
+//      read fresh through the host for every call:
+//      - 'ask' (default): LOCAL confirmation through the host — the
+//        panel shows a confirmation card with the rendered diff and
+//        the call resolves only when the user clicks 批准/拒绝 there,
+//        or fails with confirmation_timeout after CONFIRM_TIMEOUT_MS;
+//        a rejection fails with user_rejected;
+//      - 'auto': the write applies immediately, with no confirmation
+//        surface at all. This is the owner's own setting, chosen in
+//        the panel or in Settings — never something a tool call or a
+//        task message can switch on.
+//   6. only then is anything written; an applied write is reported
+//      back through the host (onWriteApplied) so the panel can keep
+//      its session change log and the change stays reviewable.
 
 import { resolveWorkspacePath } from './pathGuard';
 import {
@@ -31,31 +39,62 @@ import {
 } from './writePlan';
 
 export const WRITE_TOOL_NAMES = ['write_file', 'edit_file', 'delete_file'] as const;
+export type WriteToolName = (typeof WRITE_TOOL_NAMES)[number];
 
 export function isWriteTool(name: string): boolean {
   return (WRITE_TOOL_NAMES as readonly string[]).includes(name);
 }
 
+/** How a write lands, chosen by the owner (museBridge.writeApproval):
+ *  'ask' = every change is confirmed in the panel first (default);
+ *  'auto' = changes apply immediately and are reviewed afterwards
+ *  in the panel's change log. */
+export type WriteApprovalMode = 'ask' | 'auto';
+
 /** What the host is asked to put in front of the user. For a write,
- *  `original` is null when the file would be created. Contents travel
- *  only between the extension and the user's own editor — the host
- *  must never log them. */
+ *  `original` is null when the file would be created. For a delete,
+ *  `original` carries the file's current text when it could be
+ *  decoded (so the confirmation card can show the removed content
+ *  as a diff) and is undefined for binary content — the card then
+ *  shows path + size only. Contents travel only between the
+ *  extension and the user's own panel — the host must never log
+ *  them. */
 export type WriteConfirmationRequest =
-  | { kind: 'write'; path: string; original: string | null; proposed: string }
-  | { kind: 'delete'; path: string; sizeBytes: number };
+  | { kind: 'write'; tool: WriteToolName; path: string; original: string | null; proposed: string }
+  | { kind: 'delete'; tool: WriteToolName; path: string; sizeBytes: number; original?: string };
+
+/** A write that has landed on disk, reported so the panel can keep
+ *  its session change log (before/after retained in memory only).
+ *  `proposed` is null for a delete, `original` is null for a
+ *  creation — and also for a delete whose content was not text. */
+export interface AppliedWrite {
+  tool: WriteToolName;
+  path: string;
+  original: string | null;
+  proposed: string | null;
+  /** Byte size of the deleted file (delete only). */
+  sizeBytes?: number;
+}
 
 export interface WriteHost {
   workspaceRoots(): string[];
   /** The museBridge.allowWrites setting, read fresh for every call. */
   writesEnabled(): boolean;
+  /** The museBridge.writeApproval setting, read fresh for every call. */
+  approvalMode(): WriteApprovalMode;
   /** File bytes, or undefined when the file does not exist. */
   readFileBytes(absolutePath: string): Promise<Uint8Array | undefined>;
   writeFileBytes(absolutePath: string, bytes: Uint8Array): Promise<void>;
   deleteFile(absolutePath: string): Promise<void>;
-  /** Show the local confirmation and resolve with the user's decision.
-   *  May legitimately never resolve (the dialog was abandoned) — the
-   *  caller races it against the confirmation timeout. */
+  /** Show the local (in-panel) confirmation and resolve with the
+   *  user's decision. May legitimately never resolve (the card was
+   *  abandoned) — the caller races it against the confirmation
+   *  timeout. Only called in 'ask' mode. */
   confirm(request: WriteConfirmationRequest): Promise<'approved' | 'rejected'>;
+  /** Report a write that has been applied (both modes), so the
+   *  panel can record it in the session change log. Optional: a
+   *  host without a panel surface simply skips the record. */
+  onWriteApplied?(record: AppliedWrite): void;
 }
 
 type Args = Record<string, unknown>;
@@ -90,12 +129,15 @@ async function prepareTarget(host: WriteHost, args: Args): Promise<PreparedTarge
 }
 
 /** Run the local confirmation and translate its outcome into either
- *  silence (approved) or the coded error the Muse side reports. */
+ *  silence (approved) or the coded error the Muse side reports.
+ *  In 'auto' mode there is no confirmation at all — the owner's
+ *  setting already decided — so this resolves immediately. */
 async function requireApproval(
   host: WriteHost,
   request: WriteConfirmationRequest,
   confirmTimeoutMs: number,
 ): Promise<void> {
+  if (host.approvalMode() === 'auto') return;
   const outcome = await awaitConfirmation(host.confirm(request), confirmTimeoutMs);
   if (outcome === 'approved') return;
   if (outcome === 'timeout') {
@@ -114,10 +156,16 @@ async function writeFile(host: WriteHost, args: Args, confirmTimeoutMs: number):
   const original = target.existing === undefined ? null : decodeTextFile(target.existing, 'the existing file');
   await requireApproval(
     host,
-    { kind: 'write', path: target.relativePath, original, proposed: content },
+    { kind: 'write', tool: 'write_file', path: target.relativePath, original, proposed: content },
     confirmTimeoutMs,
   );
   await host.writeFileBytes(target.absolutePath, bytes);
+  host.onWriteApplied?.({
+    tool: 'write_file',
+    path: target.relativePath,
+    original,
+    proposed: content,
+  });
   return { path: target.relativePath, bytes_written: bytes.length, created: target.existing === undefined };
 }
 
@@ -136,10 +184,11 @@ async function editFile(host: WriteHost, args: Args, confirmTimeoutMs: number): 
   const bytes = encodeTextContent(proposed, 'proposed content');
   await requireApproval(
     host,
-    { kind: 'write', path: target.relativePath, original, proposed },
+    { kind: 'write', tool: 'edit_file', path: target.relativePath, original, proposed },
     confirmTimeoutMs,
   );
   await host.writeFileBytes(target.absolutePath, bytes);
+  host.onWriteApplied?.({ tool: 'edit_file', path: target.relativePath, original, proposed });
   return { path: target.relativePath, bytes_written: bytes.length, created: false };
 }
 
@@ -148,12 +197,34 @@ async function deleteFile(host: WriteHost, args: Args, confirmTimeoutMs: number)
   if (target.existing === undefined) {
     throw writeError(ERR_PATH_REFUSED, `file not found: ${target.relativePath}`);
   }
+  // The removed content joins the confirmation/change record as an
+  // all-deletions diff when it is text; a binary file's record keeps
+  // only its path + size (its bytes are never decoded for display).
+  let originalText: string | undefined;
+  try {
+    originalText = decodeTextFile(target.existing, 'the file');
+  } catch {
+    originalText = undefined;
+  }
   await requireApproval(
     host,
-    { kind: 'delete', path: target.relativePath, sizeBytes: target.existing.length },
+    {
+      kind: 'delete',
+      tool: 'delete_file',
+      path: target.relativePath,
+      sizeBytes: target.existing.length,
+      original: originalText,
+    },
     confirmTimeoutMs,
   );
   await host.deleteFile(target.absolutePath);
+  host.onWriteApplied?.({
+    tool: 'delete_file',
+    path: target.relativePath,
+    original: originalText ?? null,
+    proposed: null,
+    sizeBytes: target.existing.length,
+  });
   return { path: target.relativePath, deleted: true, bytes: target.existing.length };
 }
 

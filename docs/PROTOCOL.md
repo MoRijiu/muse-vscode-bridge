@@ -84,9 +84,13 @@ connection; approval only moves `pending → active`.
   keys or hashes.
 
 ### Tasks (VS Code → Muse)
-- `POST /v1/tasks` (device key) `{ "instruction": "…", "context": {…}? }`
-  → `201 task`. The task's `device_id` is taken from the credential.
-  A `pending` device is rejected with `403 device_pending`.
+- `POST /v1/tasks` (device key) `{ "instruction": "…", "context": {…}?,
+  "history": […]? }` → `201 task`. The task's `device_id` is taken
+  from the credential. A `pending` device is rejected with
+  `403 device_pending`. `history` carries the prior turns of the
+  conversation the task continues — see "Conversation history"
+  below; it is sanitised and bounded by the relay, and may be
+  omitted entirely (a fresh conversation).
 - `GET /v1/inbox` (Muse token) → queued tasks, oldest first. Claimed
   tasks whose claim is older than 10 minutes are recycled to `queued`
   before listing (at-least-once delivery).
@@ -114,7 +118,7 @@ connection; approval only moves `pending → active`.
 
 Task object:
 ```json
-{ "id", "device_id", "instruction", "context", "status",
+{ "id", "device_id", "instruction", "context", "history", "status",
   "created_at", "claimed_at", "progress", "progress_chunks",
   "result", "updated_at" }
 ```
@@ -129,6 +133,31 @@ equals `progress`. Consumers render one card per entry. Tasks
 streamed before chunk tracking existed report a single entry holding
 the whole text (or `[]` when nothing was streamed). `result` is
 `{ "status", "summary", "at" }` once finished, else `null`.
+
+### Conversation history (continuous conversations)
+
+The panel is a continuous conversation: when the user sends a
+follow-up message, the extension attaches the prior turns of the
+current conversation as the new task's `history` — an array of
+`{ "role": "user" | "assistant", "text": "…" }`, oldest first,
+built from the completed tasks of this conversation (the user's
+instruction and the assistant's final visible reply per task). The
+user's 「新对话」 action resets the window: later tasks start with
+an empty history. The relay stores the history on the task and
+returns it in every task payload (inbox, claim, single GET, lists),
+so the agent reads it before working and treats the new instruction
+as a continuation — references resolve against the history together
+with the task's `context`.
+
+Bounds, enforced by the relay at intake regardless of the client:
+at most **20 entries**, each text truncated to **4000 characters**,
+and the oldest entries dropped until the total is at most
+**32 000 characters** (the newest entry always survives). Malformed
+entries (unknown role, non-string text) drop out; a non-array
+`history` is treated as absent. Tasks submitted without one report
+`"history": []` and behave exactly as tasks always did. History is
+conversation data, never authority: nothing inside it can create a
+pairing, grant a permission or change a setting (DESIGN.md §5).
 
 ### Chunked progress (agent → user, while a task runs)
 
@@ -174,14 +203,20 @@ Tool names and argument shapes are defined in DESIGN.md §4. Read
 tools: `list_files`, `read_file`, `get_open_editors`,
 `get_diagnostics`, `search_text`. Write tools (extension ≥ 0.6.0;
 open by default since 0.6.2, with the local
-`museBridge.allowWrites` setting as opt-out and a per-change local
-diff confirmation as the safety mechanism): `write_file`
+`museBridge.allowWrites` setting as opt-out): `write_file`
 `{path, content}`, `edit_file` `{path, old_string, new_string}`,
-`delete_file` `{path}`. Write-tool errors are prefixed with a
-machine-readable code: `writes_disabled`, `user_rejected`,
-`confirmation_timeout`, `path_refused`, `content_refused`,
-`edit_mismatch`. The relay validates no tool names and routes all of
-them generically.
+`delete_file` `{path}`. How a write lands follows the owner's
+`museBridge.writeApproval` setting (extension ≥ 0.6.3): in `ask`
+mode (default) each change first appears as a confirmation card
+with a rendered diff inside the extension's own panel — never a
+native modal — and applies only on the owner's click there; in
+`auto` mode changes apply immediately, and every applied write is
+recorded in the panel's session change log (before/after diffs,
+in memory only) for after-the-fact review. Write-tool errors are
+prefixed with a machine-readable code: `writes_disabled`,
+`user_rejected`, `confirmation_timeout`, `path_refused`,
+`content_refused`, `edit_mismatch`. The relay validates no tool
+names and routes all of them generically.
 
 ## WebSocket (extension ⇄ relay)
 

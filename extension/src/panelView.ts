@@ -27,6 +27,16 @@
 // draft through parseMarkdownLite on the host (the one parser) and
 // renders the returned blocks in a strip above the textarea.
 //
+// Below the turns, the panel also draws the write UI (v0.6.3): in
+// 'ask' approval mode a write tool call parks as a confirmation card
+// — the shared diff viewer (line numbers, +/- washes, context lines)
+// plus 批准/拒绝 buttons — and every applied write (either mode)
+// leaves a compact 变更 entry in the session change log, expandable
+// into the same diff viewer. The composer footer carries the
+// approval-mode selector and the 「新对话」 button. All of it is the
+// panel's own UI: no native modal dialogs anywhere in the write
+// flow.
+//
 // Security rules baked in here:
 // - The document carries a strict CSP: scripts run only with the
 //   per-load nonce, no inline event handlers anywhere.
@@ -1205,9 +1215,61 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .drag-handle::after { content: ''; width: 36px; height: 3px; border-radius: 999px; background: var(--vscode-descriptionForeground); opacity: 0.35; transition: opacity 0.15s ease; }
   .drag-handle:hover::after, .drag-handle.dragging::after { opacity: 0.85; }
   .composer textarea:focus { outline: none; }
-  .composer-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+  .composer-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; flex-wrap: wrap; }
   .chip { font-size: 0.85em; color: var(--vscode-descriptionForeground); background: rgba(128,128,128,0.16); border-radius: 999px; padding: 1px 8px; max-width: 52%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .composer-row .hint { color: var(--vscode-descriptionForeground); font-size: 0.8em; flex: 1; text-align: right; }
+  /* Write-approval mode selector (Codex-style, in the composer
+     footer): 批准写入 confirms every change in a panel card first,
+     自动写入 applies immediately and leaves the review to the
+     change log. It writes the museBridge.writeApproval setting. */
+  .approval-select { font: inherit; font-size: 0.85em; color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); background: var(--vscode-dropdown-background, var(--vscode-input-background)); border: 1px solid var(--vscode-dropdown-border, rgba(128,128,128,0.4)); border-radius: 6px; padding: 2px 4px; cursor: pointer; flex: none; }
+  .text-btn { font: inherit; font-size: 0.85em; background: transparent; border: 1px solid var(--vscode-dropdown-border, rgba(128,128,128,0.4)); color: var(--vscode-foreground); border-radius: 6px; padding: 2px 8px; cursor: pointer; flex: none; }
+  .text-btn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,0.2)); }
+  /* Write confirmation cards: the in-panel replacement for the old
+     native modal. A pending card shows the full diff viewer and the
+     批准/拒绝 buttons; once decided it collapses to one outcome
+     line. */
+  .confirm-card { background: var(--vscode-input-background); border: 1px solid var(--vscode-editorWarning-foreground, #cca700); border-radius: 10px; padding: 8px 10px; margin: 0 4px 10px 0; }
+  .confirm-card.settled { border-color: var(--vscode-panel-border, rgba(128,128,128,0.35)); }
+  .confirm-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .confirm-title { font-weight: 600; overflow-wrap: break-word; min-width: 0; }
+  .confirm-stats { font-size: 0.85em; color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
+  .confirm-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .confirm-approve { font: inherit; background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 6px; padding: 4px 14px; cursor: pointer; }
+  .confirm-approve:hover { background: var(--vscode-button-hoverBackground); }
+  .confirm-reject { font: inherit; background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: none; border-radius: 6px; padding: 4px 14px; cursor: pointer; }
+  .confirm-reject:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,0.3)); }
+  .confirm-approve:disabled, .confirm-reject:disabled { opacity: 0.5; cursor: default; }
+  .confirm-outcome { font-size: 0.9em; color: var(--vscode-descriptionForeground); }
+  .confirm-outcome.rejected, .confirm-outcome.timeout { color: var(--vscode-errorForeground); }
+  .confirm-note { margin-top: 6px; color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+  /* The diff viewer shared by confirmation cards and change-log
+     entries: line numbers on both sides, green/red washes for
+     additions/removals, context lines plain, long lines scroll
+     horizontally instead of wrapping. */
+  .diff-view { margin-top: 8px; border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3)); border-radius: 6px; overflow-x: auto; font-family: var(--vscode-editor-font-family); font-size: 0.9em; line-height: 1.5; background: var(--vscode-editor-background); }
+  .diff-line { display: flex; white-space: pre; min-width: max-content; padding-right: 10px; }
+  .diff-line.add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(46,160,67,0.16)); }
+  .diff-line.remove { background: var(--vscode-diffEditor-removedLineBackground, rgba(248,81,73,0.14)); }
+  .diff-line.hunk { color: var(--vscode-descriptionForeground); justify-content: center; background: rgba(128,128,128,0.10); }
+  .diff-no { flex: none; width: 3.2em; text-align: right; padding-right: 8px; color: var(--vscode-descriptionForeground); opacity: 0.75; user-select: none; font-variant-numeric: tabular-nums; }
+  .diff-sign { flex: none; width: 1.2em; text-align: center; user-select: none; }
+  .diff-line.add .diff-sign { color: var(--vscode-testing-iconPassed, #3fb27f); }
+  .diff-line.remove .diff-sign { color: var(--vscode-errorForeground); }
+  .diff-text { flex: 1; }
+  .diff-truncated { padding: 4px 10px; color: var(--vscode-descriptionForeground); font-family: var(--vscode-font-family); font-size: 0.9em; }
+  /* Session change log: one compact entry per applied write,
+     expandable into the same diff viewer for after-the-fact
+     review. In auto mode these entries are also the per-write
+     inline notices. */
+  .change-entry { border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3)); border-radius: 8px; padding: 5px 9px; margin: 0 4px 8px 0; background: var(--vscode-editorWidget-background); }
+  .change-head { display: flex; align-items: center; gap: 7px; width: 100%; background: transparent; border: none; color: var(--vscode-foreground); font: inherit; font-size: 0.9em; padding: 2px 0; cursor: pointer; text-align: left; }
+  .change-tag { flex: none; font-size: 0.85em; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border-radius: 999px; padding: 0 7px; }
+  .change-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .change-stats { flex: none; font-variant-numeric: tabular-nums; color: var(--vscode-descriptionForeground); }
+  .change-stats .plus { color: var(--vscode-testing-iconPassed, #3fb27f); }
+  .change-stats .minus { color: var(--vscode-errorForeground); }
+  .change-toggle { flex: none; color: var(--vscode-descriptionForeground); font-size: 0.85em; }
   .send-btn { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; width: 26px; height: 26px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; flex: none; }
   .send-btn:hover { background: var(--vscode-button-hoverBackground); }
   .send-btn:disabled { background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2)); color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground)); cursor: default; pointer-events: none; }
@@ -1243,6 +1305,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       <textarea id="instruction" rows="1" placeholder="Ask Muse to work on this workspace…"></textarea>
       <div class="composer-row">
         <span class="chip" id="contextChip">No active file</span>
+        <select class="approval-select" id="approvalSelect" title="写入方式：批准写入 = 每处改动先在面板里确认；自动写入 = 直接落盘，事后在变更记录里查看">
+          <option value="ask">批准写入</option>
+          <option value="auto">自动写入</option>
+        </select>
+        <button class="text-btn" id="newConvoBtn" title="开始新对话：之后发送的消息不再携带之前的对话上下文">新对话</button>
         <span class="hint">Enter 发送 · Shift+Enter 换行</span>
         <button class="send-btn" id="sendBtn" title="Send to Muse" disabled>${ICON_SEND}</button>
       </div>
@@ -1266,6 +1333,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   const toggleBtn = document.getElementById('toggleBtn');
   const noticeBox = document.getElementById('notice');
   const noticeText = document.getElementById('noticeText');
+  const approvalSelect = document.getElementById('approvalSelect');
+  const newConvoBtn = document.getElementById('newConvoBtn');
   let configured = false;
   let connState = 'offline';
   let sending = false;
@@ -1903,6 +1972,199 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       rec.assistantTimeText && rec.assistantTurn.style.display !== 'none' ? '' : 'none';
   }
 
+  // --- Diff viewer ---------------------------------------------------
+  // One renderer shared by the confirmation cards and the change-log
+  // entries: the host computes the line diff (lineDiff.ts) and ships
+  // it in the state payload; here it is only drawn — line numbers on
+  // both sides, +/- washes, context plain, hunk separators centered.
+  function renderDiff(diff) {
+    const box = el('div', 'diff-view');
+    for (const line of (diff && diff.lines) || []) {
+      const row = el('div', 'diff-line ' + line.type);
+      if (line.type === 'hunk') {
+        row.appendChild(el('span', 'diff-text', line.text || '···'));
+      } else {
+        row.appendChild(el('span', 'diff-no', line.oldNo ? String(line.oldNo) : ''));
+        row.appendChild(el('span', 'diff-no', line.newNo ? String(line.newNo) : ''));
+        row.appendChild(el('span', 'diff-sign',
+          line.type === 'add' ? '+' : line.type === 'remove' ? '−' : ' '));
+        row.appendChild(el('span', 'diff-text', line.text));
+      }
+      box.appendChild(row);
+    }
+    if (diff && diff.truncated) {
+      box.appendChild(el('div', 'diff-truncated', '…… diff 过长，此处仅显示前一部分（增删行数仍为全量统计）'));
+    }
+    return box;
+  }
+
+  function diffStatsText(diff) {
+    if (!diff) return '';
+    return '+' + (diff.added || 0) + ' −' + (diff.removed || 0);
+  }
+
+  const WRITE_TOOL_LABELS = {
+    write_file: '写入文件', edit_file: '修改文件', delete_file: '删除文件',
+  };
+  function writeToolLabel(tool) {
+    return WRITE_TOOL_LABELS[tool] || tool || '写入';
+  }
+
+  // --- Write confirmation cards --------------------------------------
+  // In ask mode a write tool call parks here as a card: file + tool,
+  // the full diff viewer, and 批准/拒绝 buttons that post the
+  // decision back to the host. The card stays (collapsed to its
+  // one-line outcome) after the decision, so the flow keeps a record
+  // of what was approved or refused. Keyed by confirmation id like
+  // turns are keyed by task id; settled parts are never re-rendered.
+  const confirmBox = el('div', 'confirm-box');
+  const confirmRecs = new Map();
+
+  function createConfirmRec(c) {
+    const root = el('div', 'confirm-card');
+    const head = el('div', 'confirm-head');
+    const title = el('span', 'confirm-title',
+      writeToolLabel(c.tool) + ' · ' + (c.path || ''));
+    head.appendChild(title);
+    head.appendChild(el('span', 'confirm-stats', diffStatsText(c.diff)));
+    root.appendChild(head);
+    let diffEl = null;
+    let noteEl = null;
+    if (c.diff && c.diff.lines && c.diff.lines.length) {
+      diffEl = renderDiff(c.diff);
+      root.appendChild(diffEl);
+    } else if (c.kind === 'delete') {
+      noteEl = el('div', 'confirm-note',
+        '将删除该文件（' + (c.sizeBytes || 0) + ' 字节）。删除走回收站，可恢复。');
+      root.appendChild(noteEl);
+    }
+    const actions = el('div', 'confirm-actions');
+    const approveBtn = el('button', 'confirm-approve',
+      c.kind === 'delete' ? '批准删除' : '批准写入');
+    const rejectBtn = el('button', 'confirm-reject', '拒绝');
+    actions.appendChild(approveBtn);
+    actions.appendChild(rejectBtn);
+    root.appendChild(actions);
+    const outcomeEl = el('div', 'confirm-outcome');
+    outcomeEl.style.display = 'none';
+    root.appendChild(outcomeEl);
+    const rec = { root, diffEl, noteEl, actions, approveBtn, rejectBtn, outcomeEl, state: '', clicked: false };
+    approveBtn.addEventListener('click', () => {
+      if (rec.clicked) return;
+      rec.clicked = true;
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      vscode.postMessage({ type: 'writeDecision', id: c.id, decision: 'approved' });
+    });
+    rejectBtn.addEventListener('click', () => {
+      if (rec.clicked) return;
+      rec.clicked = true;
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      vscode.postMessage({ type: 'writeDecision', id: c.id, decision: 'rejected' });
+    });
+    return rec;
+  }
+
+  function updateConfirmRec(rec, c) {
+    if (rec.state === c.state) return;
+    rec.state = c.state;
+    if (c.state === 'pending') return;
+    // Decided (or timed out): collapse to the one-line outcome.
+    rec.root.classList.add('settled');
+    if (rec.diffEl) rec.diffEl.style.display = 'none';
+    if (rec.noteEl) rec.noteEl.style.display = 'none';
+    rec.actions.style.display = 'none';
+    const outcome =
+      c.state === 'approved' ? (c.kind === 'delete' ? '已批准删除' : '已批准写入')
+      : c.state === 'rejected' ? '已拒绝 · 未写入'
+      : '已超时 · 未写入';
+    rec.outcomeEl.textContent = outcome;
+    rec.outcomeEl.className = 'confirm-outcome' +
+      (c.state === 'rejected' || c.state === 'timeout' ? ' ' + c.state : '');
+    rec.outcomeEl.style.display = '';
+  }
+
+  function renderConfirmations(list) {
+    const seen = new Set();
+    for (const c of list || []) {
+      seen.add(c.id);
+      let rec = confirmRecs.get(c.id);
+      if (!rec) {
+        rec = createConfirmRec(c);
+        confirmRecs.set(c.id, rec);
+      }
+      updateConfirmRec(rec, c);
+      confirmBox.appendChild(rec.root);
+    }
+    for (const [id, rec] of confirmRecs) {
+      if (!seen.has(id)) {
+        rec.root.remove();
+        confirmRecs.delete(id);
+      }
+    }
+    stream.appendChild(confirmBox);
+  }
+
+  // --- Session change log ---------------------------------------------
+  // One compact entry per applied write (either approval mode),
+  // expandable into the same diff viewer for after-the-fact review.
+  // In auto mode these entries double as the per-write inline
+  // notices — they appear in the flow the moment a write lands.
+  const changeBox = el('div', 'change-box');
+  const changeRecs = new Map();
+
+  function createChangeRec(ch) {
+    const root = el('div', 'change-entry');
+    const head = el('button', 'change-head');
+    head.appendChild(el('span', 'change-tag', '变更'));
+    const pathEl = el('span', 'change-path', ch.path || '');
+    pathEl.title = ch.path || '';
+    head.appendChild(pathEl);
+    const stats = el('span', 'change-stats');
+    const plus = el('span', 'plus', '+' + ((ch.diff && ch.diff.added) || 0));
+    const minus = el('span', 'minus', ' −' + ((ch.diff && ch.diff.removed) || 0));
+    stats.appendChild(plus);
+    stats.appendChild(minus);
+    head.appendChild(stats);
+    const toggle = el('span', 'change-toggle', '展开 diff');
+    head.appendChild(toggle);
+    root.appendChild(head);
+    const rec = { root, toggle, diffEl: null, expanded: false, change: ch };
+    head.addEventListener('click', () => {
+      rec.expanded = !rec.expanded;
+      toggle.textContent = rec.expanded ? '收起' : '展开 diff';
+      if (rec.expanded && !rec.diffEl) {
+        rec.diffEl = (rec.change.diff && rec.change.diff.lines && rec.change.diff.lines.length)
+          ? renderDiff(rec.change.diff)
+          : el('div', 'confirm-note', rec.change.sizeBytes !== undefined
+              ? '该文件无文本内容可显示（已删除文件，' + rec.change.sizeBytes + ' 字节）。'
+              : '无文本差异可显示（内容未变化，或该文件为二进制）。');
+        root.appendChild(rec.diffEl);
+      }
+      if (rec.diffEl) rec.diffEl.style.display = rec.expanded ? '' : 'none';
+    });
+    return rec;
+  }
+
+  function renderChanges(list) {
+    const seen = new Set();
+    for (const ch of list || []) {
+      seen.add(ch.id);
+      if (!changeRecs.has(ch.id)) {
+        changeRecs.set(ch.id, createChangeRec(ch));
+      }
+      changeBox.appendChild(changeRecs.get(ch.id).root);
+    }
+    for (const [id, rec] of changeRecs) {
+      if (!seen.has(id)) {
+        rec.root.remove();
+        changeRecs.delete(id);
+      }
+    }
+    stream.appendChild(changeBox);
+  }
+
   function render(state) {
     configured = !!state.configured;
     connState = state.connState || 'offline';
@@ -1921,13 +2183,22 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     contextChip.title = state.activeFile ? 'Active file attached as context: ' + state.activeFile : 'No active file — tasks are sent without file context';
     updateSendBtn();
     textarea.disabled = !configured || pairingPending;
+    // The approval-mode selector mirrors the setting; don't fight
+    // the user while they are interacting with it.
+    if (state.writeApproval && document.activeElement !== approvalSelect) {
+      approvalSelect.value = state.writeApproval;
+    }
 
     const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 48;
     if (!configured) {
       clearTurns();
+      renderConfirmations([]);
+      renderChanges([]);
       setNotice('Not paired yet. Run “Muse Bridge: Connect / Reconnect” — this VS Code creates its own device identity automatically (there is no device code to enter), then waits for the relay owner to approve it.', 'empty');
     } else if (pairingPending) {
       clearTurns();
+      renderConfirmations([]);
+      renderChanges([]);
       setNotice('待批准 · Device ' + (state.deviceId || '') + ' was created automatically by this VS Code and is waiting for approval. The relay owner can approve it in the admin console — or ask Muse to approve it — and this panel then connects automatically.', 'empty');
     } else {
       const tasks = state.tasks || [];
@@ -1954,6 +2225,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
           copyBtns.delete(id + ':assistant');
         }
       }
+      // Confirmation cards and change-log entries live below the
+      // turns, in arrival order (each renderer re-appends its box,
+      // keeping it at the end of the flow).
+      renderConfirmations(state.confirmations || []);
+      renderChanges(state.changes || []);
     }
     if (wasNearBottom) {
       if (hasRendered) stream.scrollTo({ top: stream.scrollHeight, behavior: 'smooth' });
@@ -2084,6 +2360,18 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   copyBtns.set('all', copyAllBtn);
   copyAllBtn.addEventListener('click', () => {
     vscode.postMessage({ type: 'copyAll' });
+  });
+
+  // The approval-mode selector writes the museBridge.writeApproval
+  // setting through the host; the state push that follows confirms
+  // the value now in effect.
+  approvalSelect.addEventListener('change', () => {
+    vscode.postMessage({ type: 'setWriteApproval', mode: approvalSelect.value });
+  });
+  // 「新对话」: the host resets the conversation boundary; later
+  // sends start with an empty history (the visible history stays).
+  newConvoBtn.addEventListener('click', () => {
+    vscode.postMessage({ type: 'newConversation' });
   });
 
   sendBtn.addEventListener('click', send);

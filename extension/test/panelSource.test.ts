@@ -31,3 +31,25 @@ test('panel.ts answers composer preview requests through the one markdown parser
   assert.ok(source.includes('parseMarkdownLite('), 'the draft is parsed by parseMarkdownLite');
   assert.ok(source.includes("type: 'preview', seq"), 'the reply carries the sequence number back');
 });
+
+test('panel.ts routes the in-panel write confirmation decisions to the write-UI center', () => {
+  // The 批准/拒绝 buttons live in the webview; their clicks come back
+  // as 'writeDecision' and must reach the center that resolves the
+  // pending tool call — never any native dialog API.
+  assert.ok(source.includes("msg.type === 'writeDecision'"), 'the decision message is handled');
+  assert.ok(source.includes('writeUi?.decide(') || source.includes('writeUi.decide('), 'the decision reaches the center');
+  assert.ok(!source.includes('showWarningMessage'), 'no native modal in the panel provider either');
+});
+
+test('panel.ts wires the approval-mode selector and the new-conversation button', () => {
+  assert.ok(source.includes("msg.type === 'setWriteApproval'"), 'the selector message is handled');
+  assert.ok(source.includes('setWriteApproval(mode)') || source.includes('writeUi?.setWriteApproval'), 'the mode is persisted through the dep');
+  assert.ok(source.includes("msg.type === 'newConversation'"), 'the new-conversation message is handled');
+  assert.ok(source.includes('writeUi?.newConversation()') || source.includes('newConversation()'), 'the boundary reset reaches the dep');
+});
+
+test('panel.ts pushes the write UI state (mode, confirmations, changes) to the webview', () => {
+  assert.ok(source.includes('writeApproval:'), 'the state carries the approval mode');
+  assert.ok(source.includes('confirmations:'), 'the state carries the confirmation cards');
+  assert.ok(source.includes('changes:'), 'the state carries the change log');
+});

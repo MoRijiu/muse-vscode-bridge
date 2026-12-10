@@ -13,6 +13,7 @@ let base: string;
 let lastAuth: string | undefined;
 let lastRegisterBody: unknown;
 let lastRegisterAuth: string | undefined;
+let lastTaskBody: unknown;
 
 before(async () => {
   server = http.createServer((req, res) => {
@@ -50,6 +51,7 @@ before(async () => {
       req.on('data', (c) => (raw += c));
       req.on('end', () => {
         const body = JSON.parse(raw) as { instruction?: string };
+        lastTaskBody = body;
         if (body.instruction === 'reject me') return send(400, { error: 'invalid_body' });
         return send(201, { id: 'task_1', status: 'queued' });
       });
@@ -75,6 +77,23 @@ test('submitTask posts with the device key and returns the task id', async () =>
   const outcome = await submitTask(base, KEY, 'do a thing', { active_file: 'a.ts' });
   assert.deepEqual(outcome, { ok: true, taskId: 'task_1' });
   assert.equal(lastAuth, `Bearer ${KEY}`);
+});
+
+test('submitTask carries the conversation history when one is given, and omits it otherwise', async () => {
+  const history = [
+    { role: 'user' as const, text: 'earlier question' },
+    { role: 'assistant' as const, text: 'earlier answer' },
+  ];
+  const withHistory = await submitTask(base, KEY, 'follow up', {}, history);
+  assert.deepEqual(withHistory, { ok: true, taskId: 'task_1' });
+  assert.deepEqual(lastTaskBody, {
+    instruction: 'follow up',
+    context: {},
+    history,
+  });
+  const without = await submitTask(base, KEY, 'fresh start', {});
+  assert.deepEqual(without, { ok: true, taskId: 'task_1' });
+  assert.deepEqual(lastTaskBody, { instruction: 'fresh start', context: {} });
 });
 
 test('submitTask surfaces relay rejections with their status', async () => {

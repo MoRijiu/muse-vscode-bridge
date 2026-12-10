@@ -13,6 +13,15 @@ const CLAIM_STALE_MS = 10 * 60 * 1000;
 const CALL_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_PROGRESS_CHUNK_CHARS = 8000;
 const MAX_PROGRESS_CHARS = 200_000;
+// Conversation history bounds (continuous conversations, v0.6.3):
+// a task may carry the prior turns of its conversation — at most 20
+// entries (10 user+assistant pairs), each text at most 4000 chars,
+// the whole history at most 32 000 chars. The extension builds
+// within the same bounds; the relay re-enforces them here so any
+// client is held to them.
+const MAX_HISTORY_ENTRIES = 20;
+const MAX_HISTORY_TEXT_CHARS = 4_000;
+const MAX_HISTORY_TOTAL_CHARS = 32_000;
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 // 330s, sized for the Phase 2 write tools: a write call waits on the
 // user approving a diff inside VS Code, and the extension's local
@@ -33,6 +42,33 @@ function newId(prefix) {
 
 function newDeviceKey() {
   return `mvb_${randomBytes(24).toString('base64url')}`;
+}
+
+/**
+ * Sanitise a client-supplied conversation history into the bounded
+ * stored form: only {role: 'user'|'assistant', text: string} entries
+ * survive (malformed entries drop out, a non-array becomes []), each
+ * text is truncated to MAX_HISTORY_TEXT_CHARS, only the newest
+ * MAX_HISTORY_ENTRIES entries are kept, and the oldest entries are
+ * dropped until the total fits MAX_HISTORY_TOTAL_CHARS (the newest
+ * entry always survives — it is the most relevant context).
+ */
+function sanitizeHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const clean = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.role !== 'user' && entry.role !== 'assistant') continue;
+    if (typeof entry.text !== 'string' || !entry.text) continue;
+    clean.push({ role: entry.role, text: entry.text.slice(0, MAX_HISTORY_TEXT_CHARS) });
+  }
+  const capped = clean.slice(-MAX_HISTORY_ENTRIES);
+  let total = capped.reduce((n, e) => n + e.text.length, 0);
+  while (total > MAX_HISTORY_TOTAL_CHARS && capped.length > 1) {
+    total -= capped[0].text.length;
+    capped.shift();
+  }
+  return capped;
 }
 
 function tokenEqual(a, b) {
@@ -344,6 +380,7 @@ export function createRelay(config = {}) {
         device_id: device.id,
         instruction: body.instruction,
         context: body.context && typeof body.context === 'object' ? body.context : null,
+        history: sanitizeHistory(body.history),
         status: 'queued',
         created_at: now,
         claimed_at: null,

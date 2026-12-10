@@ -8,6 +8,52 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.6.3
+
+- **Write approval modes, confirmed inside the panel.** The new
+  `museBridge.writeApproval` setting (selector in the composer's
+  footer) chooses how a proposed change lands. In **ask** mode
+  (default) the change appears as a confirmation card in the panel
+  itself — file path, tool kind and a full rendered diff, with
+  批准 / 拒绝 buttons on the card; nothing is written until you
+  click, and the five-minute timeout still means "nothing was
+  written". No native VS Code modal is used anywhere in the write
+  flow any more. In **auto** mode changes apply immediately, and
+  each one is recorded in the panel's 变更 (Changes) entry.
+- **A Codex/Claude-style diff viewer in the panel.** Changed files
+  carry +/− line stats, and each file expands to a unified diff with
+  line numbers, green/red lines and context lines (horizontal scroll
+  for long lines). The ask-mode card *is* this viewer; in auto mode
+  the same viewer opens from the 变更 entry after the fact. The
+  before/after diffs live in memory only (bounded), never on disk,
+  never sent anywhere. Deletes show the removed content as an
+  all-deletions diff when it is text.
+- **Continuous conversation.** Follow-up messages now carry the
+  prior turns of the conversation (last 10 pairs; each text capped
+  at 4000 chars, 32 000 chars in total — the relay enforces the same
+  bounds), so "change that file again" just works. The composer's
+  **新对话** button starts a fresh conversation: later sends carry
+  no earlier context, while the old tasks stay in the relay.
+
+- **写入批准模式，确认搬进面板里。** 新增 `museBridge.writeApproval`
+  设置（输入区底部有选择器）决定改动怎么落盘。**批准写入**模式
+  （默认）下，改动以确认卡片的形式出现在面板里——文件路径、工具
+  类型、完整渲染的 diff，批准 / 拒绝按钮就在卡片上；你点批准才
+  写，五分钟超时仍然等于“什么都没写”。整个写流程不再使用 VS
+  Code 的原生弹窗。**自动写入**模式下改动立即落盘，每次写入记
+  进面板的**变更**条目。
+- **面板内置 Codex/Claude 风格的 diff 查看器。** 变更文件带 +/−
+  行数统计，每个文件可展开为带行号的统一 diff（绿/红行 + 上下文
+  行，长行横向滚动）。批准模式的确认卡片本身就是这个查看器；
+  自动模式下事后从**变更**条目打开同一个查看器。前后 diff 只存
+  内存（有上限），不落盘、不外发。删除会把被删内容渲染成全删除
+  的 diff（文本文件时）。
+- **连续对话。** 后续消息会带上本段对话之前的轮次（最近 10 组；
+  每段文本上限 4000 字、总计上限 32 000 字——中继侧执行同样的
+  上限），「把那个文件再改一下」可以直接接上。输入区的**新对话**
+  按钮开启新一段对话：之后发送的消息不再携带之前的上下文，旧
+  任务仍留在中继里。
+
 ## 0.6.2
 
 - **Composer drag is continuous now.** Dragging the composer taller

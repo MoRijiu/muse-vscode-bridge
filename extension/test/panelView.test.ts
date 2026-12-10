@@ -1437,3 +1437,35 @@ test('prepareTaskItems parses the typed instruction for the user bubble, raw tex
   const md = buildConversationMarkdown([item]);
   assert.ok(md.includes(`## 我\n\n${raw}`), 'export keeps the raw markdown source');
 });
+
+test('v0.6.3: the composer carries the approval-mode selector and the new-conversation button', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // Mode selector in the composer footer, with exactly the two modes.
+  assert.ok(html.includes('id="approvalSelect"'), 'the approval selector exists');
+  assert.ok(html.includes('<option value="ask">批准写入</option>'), 'ask mode is offered');
+  assert.ok(html.includes('<option value="auto">自动写入</option>'), 'auto mode is offered');
+  // Changing it posts the mode to the host (which persists the setting).
+  assert.ok(html.includes("type: 'setWriteApproval', mode: approvalSelect.value"), 'the selector reports changes');
+  assert.ok(html.includes('state.writeApproval'), 'the selector mirrors the state push');
+  // New conversation button.
+  assert.ok(html.includes('id="newConvoBtn"'), 'the new-conversation button exists');
+  assert.ok(html.includes("postMessage({ type: 'newConversation' })"), 'the button posts the reset');
+});
+
+test('v0.6.3: the panel draws its own write confirmation — diff viewer, buttons, no native modal', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // Confirmation cards render from the state payload and post the
+  // decision back; the shared diff viewer draws both them and the
+  // change-log entries.
+  assert.ok(html.includes('renderConfirmations(state.confirmations'), 'cards render from state');
+  assert.ok(html.includes("type: 'writeDecision', id: c.id, decision: 'approved'"), 'approve posts the decision');
+  assert.ok(html.includes("type: 'writeDecision', id: c.id, decision: 'rejected'"), 'reject posts the decision');
+  assert.ok(html.includes('function renderDiff(diff)'), 'the diff viewer exists');
+  assert.ok(html.includes('diff-line '), 'diff lines carry their kind class');
+  assert.ok(html.includes('renderChanges(state.changes'), 'the change log renders from state');
+  assert.ok(html.includes('change-tag'), 'change entries carry the 变更 tag');
+  // Decided cards collapse to their one-line outcome.
+  assert.ok(html.includes('已批准写入'), 'approved outcome line');
+  assert.ok(html.includes('已拒绝 · 未写入'), 'rejected outcome line');
+  assert.ok(html.includes('已超时 · 未写入'), 'timeout outcome line');
+});
