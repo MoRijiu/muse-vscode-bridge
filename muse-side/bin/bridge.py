@@ -44,7 +44,14 @@ import urllib.request
 
 USER_AGENT = "muse-vscode-bridge/0.1 (muse-side bridge.py)"
 DEFAULT_TIMEOUT_S = 30
-CALL_TIMEOUT_S = 130  # relay caps tool calls at 120s; leave headroom
+CALL_TIMEOUT_S = 130  # default HTTP wait for a tool call; see below
+# Write tools (Phase 2) block on the user approving a diff inside
+# VS Code; the extension's local confirmation window is 300s and the
+# relay caps tool calls at 330s. A write call therefore asks for the
+# full window by default (an explicit --timeout-ms still wins), while
+# read tools keep the relay's 30s default.
+WRITE_TOOLS = {"write_file", "edit_file", "delete_file"}
+WRITE_CALL_TIMEOUT_MS = 330_000
 
 
 def fail(message, code=1):
@@ -260,6 +267,8 @@ def main(argv):
             if not isinstance(args, dict):
                 fail("args_json must be a JSON object", code=2)
         body = {"device_id": device_id, "tool": tool, "args": args}
+        if timeout_ms is None and tool in WRITE_TOOLS:
+            timeout_ms = WRITE_CALL_TIMEOUT_MS
         if timeout_ms is not None:
             body["timeout_ms"] = timeout_ms
         http_timeout = CALL_TIMEOUT_S

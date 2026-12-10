@@ -90,12 +90,22 @@ Click the Muse Bridge icon to open the panel:
 - The panel refreshes itself; the refresh icon in the header forces an
   immediate update.
 
-## 5. What Muse can do today (read-only)
+## 5. What Muse can do today
 
-`list_files`, `read_file`, `get_open_editors`, `get_diagnostics`,
-`search_text` — all confined to your open workspace folder. The extension
-cannot write files or run commands; those modes arrive later behind a
-local diff preview / confirmation and a command allowlist.
+Read-only, always on: `list_files`, `read_file`, `get_open_editors`,
+`get_diagnostics`, `search_text` — all confined to your open workspace
+folder.
+
+Writes (extension ≥ 0.6.0) are **off by default**. Turn them on with the
+`museBridge.allowWrites` setting, and Muse can propose `write_file`,
+`edit_file` and `delete_file`. Propose is the operative word: every
+change first opens a diff in your VS Code, and nothing is written
+unless you click **批准写入** in the confirmation dialog (deletes show
+the path and size instead of a diff). Rejecting — or ignoring the
+dialog for five minutes — writes nothing. Writes stay inside the
+workspace, are text-only, capped at 512 KB, and never touch `.git`.
+Running commands is still not possible; that phase arrives later behind
+a command allowlist.
 
 ## 6. Admin console
 

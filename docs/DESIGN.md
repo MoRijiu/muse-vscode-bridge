@@ -116,12 +116,22 @@ MVP (read-only, no confirmation):
 | `get_diagnostics` | Errors/warnings for the workspace or one file. |
 | `search_text` | Workspace text search. |
 
-Phase 2 (write, local diff confirmation required):
+Phase 2 (write, local diff confirmation required) — **shipped in
+extension v0.6.0** with this tool set:
 
 | Tool | Description |
 | --- | --- |
-| `apply_patch` | Apply a unified patch; VS Code shows a diff, user clicks Apply/Reject. |
-| `create_file` | Create a new file (confirmation if it would overwrite). |
+| `write_file` | Create a file or fully overwrite one; VS Code shows the diff, user clicks 批准写入/Reject. |
+| `edit_file` | Replace an `old_string` that must match exactly once (zero or multiple matches are errors, no fuzzy matching); same diff confirmation. |
+| `delete_file` | Delete a file; confirmation shows path + size (no diff). |
+
+Writes are gated by the local `museBridge.allowWrites` setting
+(default off — the §5 `confirm-writes` mode), and every single change
+is confirmed locally; there is no auto-approve. Writes are confined to
+the workspace, text-only, capped at 512 KB, and never touch `.git`.
+The confirmation window is 300s; the relay's tool-call cap (330s) and
+bridge.py's default write-call timeout are sized around it so an
+approval can never land after the caller was told the call failed.
 
 Phase 3 (execution, allowlist + local confirmation):
 

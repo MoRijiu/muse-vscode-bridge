@@ -14,7 +14,14 @@ const CALL_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_PROGRESS_CHUNK_CHARS = 8000;
 const MAX_PROGRESS_CHARS = 200_000;
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
-const MAX_TOOL_TIMEOUT_MS = 120_000;
+// 330s, sized for the Phase 2 write tools: a write call waits on the
+// user approving a diff inside VS Code, and the extension's local
+// confirmation window is 300s (writePlan CONFIRM_TIMEOUT_MS). The cap
+// must exceed that window — otherwise the relay would answer
+// tool_timeout while the user is still deciding, and an approval that
+// lands afterwards would apply a write the caller believes failed.
+// The relay still validates no tool names; routing stays generic.
+const MAX_TOOL_TIMEOUT_MS = 330_000;
 
 export function hashKey(key) {
   return createHash('sha256').update(key).digest('hex');

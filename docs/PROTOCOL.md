@@ -153,7 +153,8 @@ agent:
 - `POST /v1/tools/call` (Muse token)
   `{ "device_id", "tool": "read_file", "args": {…}, "call_id": "…"? }`
   → blocks until the extension answers or the timeout (30s default,
-  `timeout_ms` may override up to 120000):
+  `timeout_ms` may override up to 330000 — the headroom exists for the
+  write tools, whose calls wait on a local confirmation in VS Code):
   `200 { "call_id", "ok": true, "result": … }` or
   `200 { "call_id", "ok": false, "error": "…" }` for tool-level errors.
   Transport failures: `503 device_offline`, `502 device_disconnected`,
@@ -164,7 +165,14 @@ agent:
 
 Tool names and argument shapes are defined in DESIGN.md §4. MVP tools:
 `list_files`, `read_file`, `get_open_editors`, `get_diagnostics`,
-`search_text`.
+`search_text`. Phase 2 write tools (extension ≥ 0.6.0, gated by the
+local `museBridge.allowWrites` setting and a per-change local diff
+confirmation): `write_file` `{path, content}`, `edit_file`
+`{path, old_string, new_string}`, `delete_file` `{path}`. Write-tool
+errors are prefixed with a machine-readable code: `writes_disabled`,
+`user_rejected`, `confirmation_timeout`, `path_refused`,
+`content_refused`, `edit_mismatch`. The relay validates no tool names
+and routes all of them generically.
 
 ## WebSocket (extension ⇄ relay)
 

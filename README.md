@@ -44,7 +44,9 @@ for every version are on the
 2. ✅ Sidebar conversation panel (Codex-style): chat bubbles, read
    receipts, chunked streaming answers, configurable relay URL.
 3. ✅ Relay admin console at `/admin`; SQLite storage (`node:sqlite`).
-4. ⏳ Write support behind a local diff confirmation in VS Code.
+4. ✅ Write support (`write_file` / `edit_file` / `delete_file`) behind
+   the `museBridge.allowWrites` setting and a local diff confirmation
+   in VS Code — off by default, every change approved one by one.
 5. ⏳ Terminal commands behind an allowlist and local confirmation.
 
 ## Security model (non-negotiable)
