@@ -8,6 +8,46 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.6.4
+
+- **Composer footer decluttered.** The footer action row is now
+  exactly one line tall and never wraps: it holds only the context
+  chip (long paths truncate with an ellipsis instead of squeezing
+  the neighbours), the write-approval selector and the send
+  button. The "Enter 发送 · Shift+Enter 换行" hint moved out of the
+  row onto its own slim single-line caption under the composer
+  box, and the **新对话** button moved out of the footer into the
+  header toolbar as an icon button (same behaviour: later messages
+  start with an empty history).
+- **Expanding a diff no longer scrolls the message list to the
+  top.** Root cause: every state push (every 2 s / 5 s poll)
+  re-appended every turn, confirmation card and change entry into
+  the scroll container — moving nodes that were already in place.
+  That churn detached Chromium's scroll anchor, and a reader who
+  had scrolled up (for example to expand a 变更 entry's diff) lost
+  their position to the very top on the next push. Renders now
+  place the flow through a guard that leaves an already-intact
+  node sequence completely untouched, restore the reader's exact
+  scroll position after any push that isn't a stick-to-bottom,
+  and the diff toggle itself pins the clicked entry in place
+  (aligning its top when the expanded diff is taller than the
+  viewport).
+
+- **输入区底部瘦身。** 底部操作行现在固定一行、永不换行：只剩
+  上下文 chip（长路径省略号截断，不再挤别人）、写入模式选择器
+  和发送按钮。「Enter 发送 · Shift+Enter 换行」提示移出该行，
+  改为输入框下方一条单行小字；**新对话**按钮移出底部，改成
+  头部工具栏的图标按钮（行为不变：之后的消息不带之前的
+  上下文）。
+- **展开 diff 不再把消息列表滚到最上面。** 根因：每次状态推送
+  （每 2 秒 / 5 秒轮询）都会把所有对话、确认卡片和变更条目
+  重新 append 进滚动容器——节点本来就在原位，这等于反复搬移。
+  搬移会让 Chromium 的滚动锚点失效，往上翻看的读者（比如正
+  展开一条变更记录的 diff）在下一次推送时就被甩回列表顶部。
+  现在渲染先检查节点序列是否已就位，就位就完全不动；非贴底
+  阅读时推送后恢复读者原来的滚动位置；diff 展开/收起本身则
+  把被点的条目钉在原地（展开后比视口还高时对齐它的顶部）。
+
 ## 0.6.3
 
 - **Write approval modes, confirmed inside the panel.** The new
