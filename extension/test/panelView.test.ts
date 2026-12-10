@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   appendSuffix,
+  assistantChatTime,
   buildConversationMarkdown,
   buildPanelHtml,
   canSend,
@@ -13,21 +14,22 @@ import {
   connStateLabel,
   displayAnswer,
   escapeHtml,
-  formatTimestamp,
+  formatChatTime,
   hasInProgressTask,
   isNearBottom,
   parseInline,
   parseMarkdownLite,
+  parseTableSeparator,
   planBlockAppend,
   pollIntervalMs,
   prepareStreamRender,
   prepareTaskItems,
   receiptForStatus,
-  receiveTimeLabel,
   resolveRelayUrl,
-  sendTimeLabel,
   splitStreamText,
+  splitTableRow,
   toConversationOrder,
+  userChatTime,
   DEFAULT_RELAY_URL,
   FOOTER_REASON_CAP,
   POLL_FAST_MS,
@@ -202,6 +204,310 @@ test('prepareStreamRender settled blocks are a prefix of the final parse', () =>
   }
 });
 
+test('splitTableRow strips the outer pipes and trims cells', () => {
+  assert.deepEqual(splitTableRow('| a | b |'), ['a', 'b']);
+  assert.deepEqual(splitTableRow('a | b'), ['a', 'b']);
+  assert.deepEqual(splitTableRow('| a|b |'), ['a', 'b']);
+  assert.deepEqual(splitTableRow('| only |'), ['only']);
+  assert.deepEqual(splitTableRow('||'), ['']);
+});
+
+test('parseTableSeparator reads alignments and rejects non-separators', () => {
+  assert.deepEqual(parseTableSeparator('|---|---|'), [undefined, undefined]);
+  assert.deepEqual(parseTableSeparator('|:--|:-:|--:|'), ['left', 'center', 'right']);
+  assert.deepEqual(parseTableSeparator('| --- | ---: |'), [undefined, 'right']);
+  assert.equal(parseTableSeparator('| a | b |'), null);
+  assert.equal(parseTableSeparator('not a table line'), null);
+  assert.equal(parseTableSeparator('| -- | x |'), null);
+  assert.equal(parseTableSeparator(''), null);
+});
+
+test('parseMarkdownLite parses a pipe table with header, alignments and rows', () => {
+  const blocks = parseMarkdownLite([
+    '| 场景 | 视口宽 | 最终宽 |',
+    '| --- | ---: | :---: |',
+    '| 大屏电脑 | 1200px | **576px** |',
+    '| 手机 | 375px | 343px |',
+  ].join('\n'));
+  assert.equal(blocks.length, 1);
+  const table = blocks[0];
+  assert.equal(table.kind, 'table');
+  if (table.kind !== 'table') return;
+  assert.deepEqual(table.aligns, [undefined, 'right', 'center']);
+  assert.deepEqual(
+    table.header.map((cell) => cell.map((s) => s.text).join('')),
+    ['场景', '视口宽', '最终宽'],
+  );
+  assert.equal(table.rows.length, 2);
+  assert.deepEqual(
+    table.rows[0].map((cell) => cell.map((s) => s.text).join('')),
+    ['大屏电脑', '1200px', '576px'],
+  );
+  // Inline markup inside cells is still parsed into spans.
+  assert.deepEqual(table.rows[0][2], [{ kind: 'bold', text: '576px' }]);
+  assert.deepEqual(
+    table.rows[1].map((cell) => cell.map((s) => s.text).join('')),
+    ['手机', '375px', '343px'],
+  );
+});
+
+test('parseMarkdownLite accepts tables without outer pipes and pads/truncates rows', () => {
+  const blocks = parseMarkdownLite(['A | B', '--- | ---', '1 | 2 | 3', '4'].join('\n'));
+  const table = blocks[0];
+  assert.equal(table.kind, 'table');
+  if (table.kind !== 'table') return;
+  assert.equal(table.rows.length, 1, 'the pipe-less line "4" ends the table body');
+  // Extra cells are truncated to the header width.
+  assert.deepEqual(
+    table.rows[0].map((cell) => cell.map((s) => s.text).join('')),
+    ['1', '2'],
+  );
+  // …and the trailing pipe-less line is parsed on its own, as a
+  // paragraph after the table.
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[1].kind, 'paragraph');
+
+  const [padded] = parseMarkdownLite(['| A | B |', '|---|---|', '| 1 |'].join('\n'));
+  assert.equal(padded.kind, 'table');
+  if (padded.kind === 'table') {
+    assert.deepEqual(
+      padded.rows[0].map((cell) => cell.map((s) => s.text).join('')),
+      ['1', ''],
+      'short rows are padded with empty cells',
+    );
+  }
+});
+
+test('parseMarkdownLite falls back to a paragraph when no valid separator follows', () => {
+  // No separator row at all: the pipe lines stay plain paragraph text.
+  const noSep = parseMarkdownLite('| a | b |\n| c | d |');
+  assert.equal(noSep.length, 1);
+  assert.equal(noSep[0].kind, 'paragraph');
+  if (noSep[0].kind === 'paragraph') {
+    assert.equal(noSep[0].spans.map((s) => s.text).join(''), '| a | b |\n| c | d |');
+  }
+  // Separator of the wrong width: also not a table.
+  const wrongWidth = parseMarkdownLite('| a | b |\n|---|');
+  assert.equal(wrongWidth.length, 1);
+  assert.equal(wrongWidth[0].kind, 'paragraph');
+  // A lone header line followed by prose.
+  const prose = parseMarkdownLite('| a | b |\njust text');
+  assert.equal(prose.length, 1);
+  assert.equal(prose[0].kind, 'paragraph');
+});
+
+test('a table between paragraphs is its own block (its own bubble)', () => {
+  const blocks = parseMarkdownLite('前文段落\n\n| A |\n|---|\n| 1 |\n\n后文段落');
+  assert.deepEqual(blocks.map((b) => b.kind), ['paragraph', 'table', 'paragraph']);
+});
+
+test('streaming never splits a table: it settles whole at its terminating blank line', () => {
+  const tableText = '| A | B |\n|---|---|\n| 1 | 2 |';
+  // While the table is still the growing tail (no blank line yet),
+  // none of it settles — it is shown as one plain-text block.
+  const growing = prepareStreamRender(`说明\n\n${tableText}`);
+  assert.deepEqual(growing.settledBlocks.map((b) => b.kind), ['paragraph']);
+  assert.equal(growing.tail, tableText);
+
+  // Once the terminating blank line lands, the whole table settles at
+  // once, as a single table block — a prefix of the final parse.
+  const full = `说明\n\n${tableText}\n\n结尾`;
+  const settled = prepareStreamRender(full);
+  assert.equal(settled.tail, '结尾');
+  assert.deepEqual(settled.settledBlocks.map((b) => b.kind), ['paragraph', 'table']);
+  assert.deepEqual(settled.settledBlocks, parseMarkdownLite(full).slice(0, 2));
+
+  // Growth simulation across the table boundary: settled blocks only
+  // ever extend, never change shape mid-table.
+  const steps = [
+    '说明',
+    '说明\n\n| A | B |',
+    '说明\n\n| A | B |\n|---|---|',
+    `说明\n\n${tableText}`,
+    `说明\n\n${tableText}\n\n`,
+    full,
+  ];
+  let prev: ReturnType<typeof prepareStreamRender>['settledBlocks'] = [];
+  for (const step of steps) {
+    const now = prepareStreamRender(step).settledBlocks;
+    assert.deepEqual(now.slice(0, prev.length), prev);
+    prev = now;
+  }
+  assert.deepEqual(prev.map((b) => b.kind), ['paragraph', 'table']);
+});
+
+test('parseMarkdownLite parses a blockquote run as one quote block', () => {
+  const blocks = parseMarkdownLite('前文\n\n> 小口诀：min() =「封顶」\n> 第二行\n\n后文');
+  assert.deepEqual(blocks.map((b) => b.kind), ['paragraph', 'quote', 'paragraph']);
+  const quote = blocks[1];
+  assert.equal(quote.kind, 'quote');
+  if (quote.kind !== 'quote') return;
+  assert.equal(quote.blocks.length, 1);
+  assert.equal(quote.blocks[0].kind, 'paragraph');
+  if (quote.blocks[0].kind === 'paragraph') {
+    assert.equal(
+      quote.blocks[0].spans.map((s) => s.text).join(''),
+      '小口诀：min() =「封顶」\n第二行',
+      'the literal ">" markers are stripped, the text is kept',
+    );
+  }
+});
+
+test('parseMarkdownLite parses quote paragraphs and lists inside a quote', () => {
+  const blocks = parseMarkdownLite('> 第一段\n>\n> 第二段\n> - 甲\n> - 乙');
+  assert.equal(blocks.length, 1);
+  const quote = blocks[0];
+  assert.equal(quote.kind, 'quote');
+  if (quote.kind !== 'quote') return;
+  // The bare ">" line is a blank line inside the quote: it splits
+  // the inner paragraphs without ending the quote run.
+  assert.deepEqual(quote.blocks.map((b) => b.kind), ['paragraph', 'paragraph', 'list']);
+});
+
+test('streaming never splits a blockquote run', () => {
+  const quoteText = '> 第一行\n> 第二行';
+  // Still growing: the whole run stays in the tail as plain text.
+  const growing = prepareStreamRender(`说明\n\n${quoteText}`);
+  assert.deepEqual(growing.settledBlocks.map((b) => b.kind), ['paragraph']);
+  assert.equal(growing.tail, quoteText);
+  // Terminated: the run settles whole, as one quote block, and stays
+  // a prefix of the final parse as more text lands after it.
+  const full = `说明\n\n${quoteText}\n\n结尾`;
+  const settled = prepareStreamRender(full);
+  assert.deepEqual(settled.settledBlocks.map((b) => b.kind), ['paragraph', 'quote']);
+  assert.deepEqual(settled.settledBlocks, parseMarkdownLite(full).slice(0, 2));
+});
+
+test('parseMarkdownLite parses horizontal rules', () => {
+  for (const rule of ['---', '***', '___', '- - -', ' * * * ']) {
+    const blocks = parseMarkdownLite(`上文\n\n${rule}\n\n下文`);
+    assert.deepEqual(blocks.map((b) => b.kind), ['paragraph', 'hr', 'paragraph'], `rule: ${rule}`);
+  }
+  // Two markers are not a rule, and mixed markers are not a rule.
+  assert.equal(parseMarkdownLite('--')[0].kind, 'paragraph');
+  assert.equal(parseMarkdownLite('-*-')[0].kind, 'paragraph');
+});
+
+test('parseInline parses strikethrough and italic', () => {
+  assert.deepEqual(parseInline('a ~~gone~~ b'), [
+    { kind: 'text', text: 'a ' },
+    { kind: 'strike', text: 'gone' },
+    { kind: 'text', text: ' b' },
+  ]);
+  assert.deepEqual(parseInline('a *soft* b'), [
+    { kind: 'text', text: 'a ' },
+    { kind: 'italic', text: 'soft' },
+    { kind: 'text', text: ' b' },
+  ]);
+  assert.deepEqual(parseInline('a _soft_ b'), [
+    { kind: 'text', text: 'a ' },
+    { kind: 'italic', text: 'soft' },
+    { kind: 'text', text: ' b' },
+  ]);
+  // Underscores inside identifiers are not emphasis.
+  assert.deepEqual(parseInline('use snake_case_names here'), [
+    { kind: 'text', text: 'use snake_case_names here' },
+  ]);
+  assert.deepEqual(parseInline('a ~~unclosed'), [{ kind: 'text', text: 'a ~~unclosed' }]);
+});
+
+test('parseInline links only http/https URLs and keeps other schemes literal', () => {
+  assert.deepEqual(parseInline('see [docs](https://example.com/a) now'), [
+    { kind: 'text', text: 'see ' },
+    { kind: 'link', text: 'docs', href: 'https://example.com/a' },
+    { kind: 'text', text: ' now' },
+  ]);
+  assert.deepEqual(parseInline('[x](http://a.example)'), [
+    { kind: 'link', text: 'x', href: 'http://a.example' },
+  ]);
+  for (const bad of ['[x](javascript:alert(1))', '[x](data:text/html;base64,AAAA)', '[x](file:///etc/passwd)', '[x](ftp://a.example/f)', '[x](/relative/path)', '[x](not a url)']) {
+    const spans = parseInline(bad);
+    assert.ok(spans.every((s) => s.kind === 'text'), `stays literal: ${bad}`);
+    assert.equal(spans.map((s) => s.text).join(''), bad);
+  }
+  assert.deepEqual(parseInline('[unclosed](https://a.example'), [
+    { kind: 'text', text: '[unclosed](https://a.example' },
+  ]);
+});
+
+test('parseInline images become placeholder spans, never loaded resources', () => {
+  assert.deepEqual(parseInline('look ![示意图](https://a.example/x.png) end'), [
+    { kind: 'text', text: 'look ' },
+    { kind: 'image', text: '示意图', href: 'https://a.example/x.png' },
+    { kind: 'text', text: ' end' },
+  ]);
+  const bad = parseInline('![x](data:image/png;base64,AAAA)');
+  assert.ok(bad.every((s) => s.kind === 'text'), 'non-http image stays literal');
+});
+
+test('parseMarkdownLite nests one level of list items by indentation', () => {
+  const blocks = parseMarkdownLite('- 父项一\n  - 子项甲\n  - 子项乙\n- 父项二\n    1. 子项丙');
+  assert.equal(blocks.length, 1);
+  const list = blocks[0];
+  assert.equal(list.kind, 'list');
+  if (list.kind !== 'list') return;
+  assert.equal(list.items.length, 2);
+  const first = list.items[0];
+  assert.equal(first.spans.map((s) => s.text).join(''), '父项一');
+  assert.ok(first.sub);
+  assert.equal(first.sub.ordered, false);
+  assert.deepEqual(
+    first.sub.items.map((spans) => spans.map((s) => s.text).join('')),
+    ['子项甲', '子项乙'],
+  );
+  // A deeper indent clamps into the same single nesting level, and
+  // the sub-list flavour comes from its first item.
+  const second = list.items[1];
+  assert.ok(second.sub);
+  assert.equal(second.sub.ordered, true);
+  assert.deepEqual(
+    second.sub.items.map((spans) => spans.map((s) => s.text).join('')),
+    ['子项丙'],
+  );
+  // A flat list is untouched by all this.
+  const [flat] = parseMarkdownLite('- a\n- b');
+  assert.equal(flat.kind, 'list');
+  if (flat.kind === 'list') {
+    assert.equal(flat.items.length, 2);
+    assert.equal(flat.items[0].sub, undefined);
+  }
+});
+
+test('parseMarkdownLite reads task-list markers into checkbox items', () => {
+  const [list] = parseMarkdownLite('- [ ] 待办事项\n- [x] 已完成\n- 普通项');
+  assert.equal(list.kind, 'list');
+  if (list.kind !== 'list') return;
+  assert.equal(list.items.length, 3);
+  assert.equal(list.items[0].task, true);
+  assert.equal(list.items[0].checked, false);
+  assert.equal(list.items[0].spans.map((s) => s.text).join(''), '待办事项');
+  assert.equal(list.items[1].task, true);
+  assert.equal(list.items[1].checked, true);
+  assert.equal(list.items[2].task, undefined);
+});
+
+test('buildPanelHtml renders quotes, rules, links and task checkboxes', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes("block.kind === 'quote'"), 'webview handles quote blocks');
+  assert.ok(html.includes("el('blockquote')"), 'quotes render as <blockquote>');
+  assert.match(html, /\.answer blockquote \{[^}]*border-left: 3px solid var\(--vscode-textBlockQuote-border/);
+  assert.match(html, /\.answer blockquote \{[^}]*color: var\(--vscode-textBlockQuote-foreground/);
+  assert.ok(html.includes("block.kind === 'hr'"), 'webview handles rule blocks');
+  assert.ok(html.includes("el('hr')"), 'rules render as <hr>');
+  // Inline additions: emphasis, strike, and host-routed links.
+  assert.ok(html.includes("span.kind === 'italic'"), 'italic spans render');
+  assert.ok(html.includes("span.kind === 'strike'"), 'strike spans render');
+  assert.ok(html.includes("span.kind === 'del'") || html.includes("el('del'"), 'strike renders as <del>');
+  assert.ok(html.includes("type: 'openExternal'"), 'link clicks are posted to the host');
+  assert.ok(html.includes('preventDefault'), 'links never navigate inside the webview');
+  assert.ok(html.includes('[图片：'), 'images render as text placeholders, not <img>');
+  assert.ok(!html.includes("el('img')"), 'no remote image is ever loaded');
+  assert.match(html, /\.answer a \{[^}]*color: var\(--vscode-textLink-foreground\)/);
+  // Task items get a real (disabled) checkbox.
+  assert.ok(html.includes("box.type = 'checkbox'"), 'task items render a checkbox');
+  assert.ok(html.includes('box.disabled = true'), 'the checkbox is display-only');
+});
+
 test('planBlockAppend appends only new blocks and resets on shrink', () => {
   assert.deepEqual(planBlockAppend(0, 0), { reset: false, appendFrom: 0 });
   assert.deepEqual(planBlockAppend(0, 3), { reset: false, appendFrom: 0 });
@@ -228,34 +534,42 @@ test('prepareTaskItems exposes settled blocks and tail while claimed', () => {
   assert.equal(queued.streamTail, '');
 });
 
-test('formatTimestamp renders local YYYY-MM-DD HH:mm:ss and tolerates junk', () => {
-  // Built from local components so the expectation holds in any TZ.
-  const iso = new Date(2026, 11, 10, 9, 5, 3).toISOString();
-  assert.equal(formatTimestamp(iso), '2026-12-10 09:05:03');
-  const iso2 = new Date(2026, 0, 2, 23, 59, 58).toISOString();
-  assert.equal(formatTimestamp(iso2), '2026-01-02 23:59:58');
-  assert.equal(formatTimestamp(''), '');
-  assert.equal(formatTimestamp('not a date'), '');
+test('formatChatTime shows HH:mm on the same day and M月D日 HH:mm otherwise', () => {
+  // All values are built from local components and compared against a
+  // fixed local `now`, so the expectations hold in any timezone.
+  const now = new Date(2026, 11, 10, 15, 30, 0);
+  const sameDay = new Date(2026, 11, 10, 9, 5, 3).toISOString();
+  assert.equal(formatChatTime(sameDay, now), '09:05');
+  const sameDayLate = new Date(2026, 11, 10, 23, 59, 58).toISOString();
+  assert.equal(formatChatTime(sameDayLate, now), '23:59');
+  const yesterday = new Date(2026, 11, 9, 9, 5, 3).toISOString();
+  assert.equal(formatChatTime(yesterday, now), '12月9日 09:05');
+  const lastYear = new Date(2025, 0, 2, 8, 0, 0).toISOString();
+  assert.equal(formatChatTime(lastYear, now), '1月2日 08:00');
+  assert.equal(formatChatTime('', now), '');
+  assert.equal(formatChatTime('not a date', now), '');
 });
 
-test('time chip labels compose send / read / finish times per status', () => {
+test('chat time helpers pick send / read / finish times per status', () => {
+  const now = new Date(2026, 11, 10, 15, 0, 0);
   const created = new Date(2026, 11, 10, 9, 0, 0).toISOString();
   const claimed = new Date(2026, 11, 10, 9, 0, 20).toISOString();
   const updated = new Date(2026, 11, 10, 9, 2, 45).toISOString();
-  assert.equal(sendTimeLabel(created), '发送时间：2026-12-10 09:00:00');
-  assert.equal(sendTimeLabel(''), '');
+  assert.equal(userChatTime(created, now), '09:00');
+  assert.equal(userChatTime('', now), '');
   // Still working → the read (claimed) time, not a finish time.
-  assert.equal(receiveTimeLabel('claimed', claimed, updated), '已读时间：2026-12-10 09:00:20');
+  assert.equal(assistantChatTime('claimed', claimed, updated, now), '09:00');
   // Finished → completion time from updated_at.
-  assert.equal(receiveTimeLabel('done', claimed, updated), '完成时间：2026-12-10 09:02:45');
-  assert.equal(receiveTimeLabel('failed', claimed, updated), '完成时间：2026-12-10 09:02:45');
-  // Queued / missing data → no chip.
-  assert.equal(receiveTimeLabel('queued', '', updated), '');
-  assert.equal(receiveTimeLabel('claimed', '', updated), '');
-  assert.equal(receiveTimeLabel('done', claimed, ''), '');
+  assert.equal(assistantChatTime('done', claimed, updated, now), '09:02');
+  assert.equal(assistantChatTime('failed', claimed, updated, now), '09:02');
+  // Queued / missing data → no line.
+  assert.equal(assistantChatTime('queued', '', updated, now), '');
+  assert.equal(assistantChatTime('claimed', '', updated, now), '');
+  assert.equal(assistantChatTime('done', claimed, '', now), '');
 });
 
-test('prepareTaskItems attaches timestamps and hover time labels', () => {
+test('prepareTaskItems attaches timestamps and chat time lines', () => {
+  const now = new Date(2026, 11, 10, 15, 0, 0);
   const created = new Date(2026, 11, 10, 9, 0, 0).toISOString();
   const claimed = new Date(2026, 11, 10, 9, 0, 20).toISOString();
   const updated = new Date(2026, 11, 10, 9, 2, 45).toISOString();
@@ -264,12 +578,12 @@ test('prepareTaskItems attaches timestamps and hover time labels', () => {
       id: 'h1', instruction: 'work', status: 'done', created_at: created,
       claimed_at: claimed, updated_at: updated, progress: 'body', result: { summary: 'ok' },
     },
-  ]);
+  ], 50, now);
   assert.equal(item.createdAt, created);
   assert.equal(item.claimedAt, claimed);
   assert.equal(item.updatedAt, updated);
-  assert.equal(item.userTimeLabel, '发送时间：2026-12-10 09:00:00');
-  assert.equal(item.assistantTimeLabel, '完成时间：2026-12-10 09:02:45');
+  assert.equal(item.userTimeText, '09:00');
+  assert.equal(item.assistantTimeText, '09:02');
 });
 
 test('parseInline splits bold and code spans, keeps unmatched markers literal', () => {
@@ -547,19 +861,61 @@ test('buildPanelHtml has chat bubbles, receipts and the settings gear', () => {
   assert.ok(html.includes('Relay: '), 'header meta shows the configured relay');
 });
 
-test('buildPanelHtml shows hover times as per-turn chips, not a floating tooltip', () => {
+test('buildPanelHtml shows chat time lines above the bubbles, no hover chips', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
-  assert.ok(!html.includes('id="tooltip"'), 'the shared floating tooltip is gone');
-  assert.ok(!html.includes('data-tip'), 'no data-tip tooltip wiring remains');
-  assert.ok(html.includes('time-chip'), 'turns carry a time chip element');
-  assert.ok(html.includes('userTimeLabel'), 'user turn chip text is wired');
-  assert.ok(html.includes('assistantTimeLabel'), 'assistant turn chip text is wired');
-  // The chip is pinned inside the turn (no layout shift), revealed by
-  // hovering the turn only, and stays hidden while it has no text.
-  assert.match(html, /\.time-chip \{[^}]*position: absolute/);
-  assert.match(html, /\.turn:hover \.time-chip:not\(:empty\) \{[^}]*display: block/);
-  assert.match(html, /\.turn\.user \.time-chip \{[^}]*right: 0/);
-  assert.match(html, /\.turn\.assistant \.time-chip \{[^}]*left: 0/);
+  assert.ok(!html.includes('time-chip'), 'the hover time chips are gone');
+  assert.ok(!html.includes('userTimeLabel'), 'no chip label wiring remains');
+  assert.ok(!html.includes('assistantTimeLabel'), 'no chip label wiring remains');
+  assert.ok(html.includes('time-line'), 'turns carry a centered time line');
+  assert.ok(html.includes('userTimeText'), 'user time line text is wired');
+  assert.ok(html.includes('assistantTimeText'), 'assistant time line text is wired');
+  // WeChat-style: small, muted, centered, always visible (no :hover
+  // reveal rule anywhere near it).
+  assert.match(html, /\.time-line \{[^}]*text-align: center/);
+  assert.match(html, /\.time-line \{[^}]*color: var\(--vscode-descriptionForeground\)/);
+  assert.ok(!/:hover \.time-line/.test(html), 'time lines are not hover-revealed');
+});
+
+test('buildPanelHtml renders each answer section as its own bubble', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes('assistant-stack'), 'assistant sections stack in their own container');
+  assert.ok(html.includes('addAssistantBubble'), 'settled sections are appended as bubbles');
+  assert.match(html, /\.assistant-stack \{[^}]*flex-direction: column/);
+  assert.match(html, /\.assistant-stack \{[^}]*gap: 6px/,
+    'bubbles in a stack are separated by a clear vertical gap');
+  assert.ok(html.includes('insertBefore(bubble, rec.tailBubble)'),
+    'section bubbles land before the always-last tail bubble');
+});
+
+test('buildPanelHtml renders pipe tables as real tables', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes("block.kind === 'table'"), 'webview handles table blocks');
+  assert.ok(html.includes("el('table')"), 'a real <table> element is built');
+  assert.ok(html.includes("el('thead')"), 'header goes in <thead>');
+  assert.ok(html.includes("el('tbody')"), 'body rows go in <tbody>');
+  assert.ok(html.includes('textAlign'), 'column alignment is applied to cells');
+  assert.match(html, /\.answer th, \.answer td \{[^}]*border: 1px solid var\(--vscode-panel-border/);
+  assert.match(html, /\.answer th \{[^}]*font-weight: 600/);
+});
+
+test('buildPanelHtml gives the header meta line bottom breathing room', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  // The meta block ("Relay: … · Device: …") gets a real bottom
+  // padding of its own…
+  assert.match(html, /\.meta \{[^}]*padding: 6px 12px 12px/);
+  // …and the stream's top padding shrinks to match, so the combined
+  // gap between the meta line and the conversation lands at ~14px
+  // instead of the two paddings stacking up.
+  assert.match(html, /#stream \{[^}]*padding: 2px 12px 12px/);
+});
+
+test('buildPanelHtml auto-scrolls smoothly, but not on the initial render', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes("behavior: 'smooth'"), 'auto-scroll animates on updates');
+  assert.ok(html.includes('scrollTo'), 'animated scroll goes through scrollTo');
+  assert.ok(html.includes('hasRendered'), 'the first render is exempt from animation');
+  assert.match(html, /else stream\.scrollTop = stream\.scrollHeight/,
+    'initial load still snaps straight to the bottom');
 });
 
 test('buildPanelHtml carries the answer spacing scale as custom properties', () => {

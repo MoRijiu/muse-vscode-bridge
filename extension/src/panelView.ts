@@ -5,15 +5,18 @@
 //
 // The panel is a conversation view (Codex-extension style): the user's
 // instructions and Muse's answers sit in chat bubbles, with a
-// chat-style read receipt under the user's bubble. While a task is
-// claimed, its accumulated `progress` text streams into the answer
-// bubble formatted, append-only at block level: blocks terminated by a
-// blank-line boundary are parsed and rendered once, and only the
-// trailing still-growing block is shown as plain text (see
-// splitStreamText / prepareStreamRender). When the task lands, the
-// streamed body stays — the tail block is finalised in place and only
-// a minimal status line (state, plus a clamped reason on failure)
-// appears under it instead of the body being replaced.
+// chat-style read receipt under the user's bubble and a small muted
+// timestamp line above each side's bubble(s). Each top-level section
+// of an answer is its own assistant bubble, so consecutive replies
+// stay visually distinct. While a task is claimed, its accumulated
+// `progress` text streams in formatted, append-only at block level:
+// blocks terminated by a blank-line boundary are parsed and rendered
+// once (each as its own bubble), and only the trailing still-growing
+// block is shown as plain text (see splitStreamText /
+// prepareStreamRender). When the task lands, the streamed body stays —
+// the tail block is finalised in place and only a minimal status line
+// (state, plus a clamped reason on failure) appears under it instead
+// of the body being replaced.
 //
 // Security rules baked in here:
 // - The document carries a strict CSP: scripts run only with the
@@ -57,10 +60,17 @@ export interface TaskItem {
   createdAt: string;
   claimedAt: string;
   updatedAt: string;
-  /** Hover time chip text for the user's turn (send time); '' = no chip. */
-  userTimeLabel: string;
-  /** Hover time chip text for the assistant's turn (read / finish time). */
-  assistantTimeLabel: string;
+  /**
+   * Chat-style timestamp line shown above the user's bubble: the
+   * send time, formatted by formatChatTime; '' = no line.
+   */
+  userTimeText: string;
+  /**
+   * Chat-style timestamp line shown above the assistant's bubbles:
+   * the read time while the task is claimed, the completion time
+   * once it lands; '' = no line (e.g. still queued).
+   */
+  assistantTimeText: string;
 }
 
 export type AnswerSource = 'summary' | 'progress' | 'none';
@@ -176,19 +186,65 @@ export function canSend(text: string): boolean {
 // source text can ever become markup.
 // ---------------------------------------------------------------------------
 
-export interface MdSpan {
-  kind: 'text' | 'bold' | 'code';
-  text: string;
+export type MdSpan =
+  | { kind: 'text' | 'bold' | 'italic' | 'strike' | 'code'; text: string }
+  | { kind: 'link' | 'image'; text: string; href: string };
+
+/** Column alignment from a pipe-table separator cell. */
+export type MdAlign = 'left' | 'center' | 'right';
+
+/** One list item; `sub` carries a single level of nested items
+ *  (deeper indentation is clamped into it). */
+export interface MdListItem {
+  spans: MdSpan[];
+  sub?: { ordered: boolean; items: MdSpan[][] };
+  /** Task-list item ("- [ ]" / "- [x]"): rendered with a checkbox. */
+  task?: boolean;
+  checked?: boolean;
 }
 
 export type MdBlock =
   | { kind: 'heading'; level: number; spans: MdSpan[] }
   | { kind: 'paragraph'; spans: MdSpan[] }
   | { kind: 'code'; text: string }
-  | { kind: 'list'; ordered: boolean; items: MdSpan[][] };
+  | { kind: 'list'; ordered: boolean; items: MdListItem[] }
+  | { kind: 'table'; header: MdSpan[][]; aligns: (MdAlign | undefined)[]; rows: MdSpan[][][] }
+  | { kind: 'quote'; blocks: MdBlock[] }
+  | { kind: 'hr' };
 
-/** Split a line into text / **bold** / `code` spans. Unmatched markers
- *  stay literal text. */
+/**
+ * Try to parse a "[label](url)" construct whose '[' sits at `open`
+ * (for images, `open` points at the '!' of "![label](url)"). Returns
+ * the label, the URL and the index just past the closing ')' — or
+ * null when the shape doesn't parse. Scheme filtering is the
+ * caller's job.
+ */
+function parseLinkTarget(
+  text: string,
+  open: number,
+): { label: string; url: string; end: number } | null {
+  const bracket = text.indexOf('](', open);
+  if (bracket === -1) return null;
+  const close = text.indexOf(')', bracket + 2);
+  if (close === -1) return null;
+  const labelStart = text[open] === '!' ? open + 2 : open + 1;
+  return {
+    label: text.slice(labelStart, bracket),
+    url: text.slice(bracket + 2, close).trim(),
+    end: close + 1,
+  };
+}
+
+const LINKABLE_SCHEME = /^https?:\/\//i;
+
+/**
+ * Split a line into inline spans: text, **bold**, *italic* /
+ * _italic_, ~~strike~~, `code`, [text](url) links and ![alt](url)
+ * images. Only http/https URLs become link/image spans — any other
+ * scheme (javascript:, data:, file:, …) stays literal text, so a
+ * rendered link can never navigate anywhere but the web. Unmatched
+ * markers stay literal text.
+ */
 export function parseInline(text: string): MdSpan[] {
   const spans: MdSpan[] = [];
   let buf = '';
@@ -209,11 +265,59 @@ export function parseInline(text: string): MdSpan[] {
         continue;
       }
     }
+    if (text.startsWith('~~', i)) {
+      const end = text.indexOf('~~', i + 2);
+      if (end > i + 2) {
+        flush();
+        spans.push({ kind: 'strike', text: text.slice(i + 2, end) });
+        i = end + 2;
+        continue;
+      }
+    }
     if (text[i] === '`') {
       const end = text.indexOf('`', i + 1);
       if (end > i + 1) {
         flush();
         spans.push({ kind: 'code', text: text.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+    }
+    if (text.startsWith('![', i)) {
+      const target = parseLinkTarget(text, i);
+      if (target && LINKABLE_SCHEME.test(target.url)) {
+        flush();
+        spans.push({ kind: 'image', text: target.label, href: target.url });
+        i = target.end;
+        continue;
+      }
+    }
+    if (text[i] === '[') {
+      const target = parseLinkTarget(text, i);
+      if (target && LINKABLE_SCHEME.test(target.url)) {
+        flush();
+        spans.push({ kind: 'link', text: target.label, href: target.url });
+        i = target.end;
+        continue;
+      }
+    }
+    if (text[i] === '*') {
+      const end = text.indexOf('*', i + 1);
+      if (end > i + 1) {
+        flush();
+        spans.push({ kind: 'italic', text: text.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+    }
+    if (text[i] === '_') {
+      // Underscore emphasis only counts at word boundaries, so
+      // snake_case identifiers are left alone.
+      const prevOk = i === 0 || !/[A-Za-z0-9]/.test(text[i - 1]);
+      const end = prevOk ? text.indexOf('_', i + 1) : -1;
+      if (end > i + 1 && (end + 1 >= text.length || !/[A-Za-z0-9]/.test(text[end + 1]))) {
+        flush();
+        spans.push({ kind: 'italic', text: text.slice(i + 1, end) });
         i = end + 1;
         continue;
       }
@@ -225,13 +329,49 @@ export function parseInline(text: string): MdSpan[] {
   return spans;
 }
 
+/**
+ * Split one pipe-table row into trimmed cell texts: one optional
+ * leading and one optional trailing pipe are stripped, the rest is
+ * split on '|'. ("| a | b |" and "a | b" both give ["a", "b"].)
+ */
+export function splitTableRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  return s.split('|').map((cell) => cell.trim());
+}
+
+/**
+ * Parse a pipe-table separator row ("|---|:---:|---:|") into the
+ * per-column alignments it declares (leading colon = left, trailing
+ * colon = right, both = center, neither = undefined). Returns null
+ * when any cell is not dashes-with-optional-colons — i.e. the line
+ * is not a separator row and no table starts here.
+ */
+export function parseTableSeparator(line: string): (MdAlign | undefined)[] | null {
+  const cells = splitTableRow(line);
+  if (!cells.length) return null;
+  const aligns: (MdAlign | undefined)[] = [];
+  for (const cell of cells) {
+    if (!/^:?-+:?$/.test(cell)) return null;
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    aligns.push(left && right ? 'center' : right ? 'right' : left ? 'left' : undefined);
+  }
+  return aligns;
+}
+
 /** Parse markdown-lite into blocks: ATX headings, fenced code blocks,
- *  grouped list items, and paragraphs (soft line breaks preserved). */
+ *  grouped list items (one nesting level, task-list markers), pipe
+ *  tables, blockquotes, horizontal rules, and paragraphs (soft line
+ *  breaks preserved). A pipe block only becomes a table when its
+ *  header row is followed by a valid separator row of the same width;
+ *  otherwise the lines fall back to ordinary paragraph text. */
 export function parseMarkdownLite(text: string): MdBlock[] {
   const blocks: MdBlock[] = [];
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   let para: string[] = [];
-  let list: { ordered: boolean; items: MdSpan[][] } | undefined;
+  let list: { ordered: boolean; baseIndent: number; items: MdListItem[] } | undefined;
   let code: string[] | undefined;
 
   const flushPara = (): void => {
@@ -247,7 +387,8 @@ export function parseMarkdownLite(text: string): MdBlock[] {
     }
   };
 
-  for (const line of lines) {
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
     if (code) {
       if (/^\s*```/.test(line)) {
         blocks.push({ kind: 'code', text: code.join('\n') });
@@ -270,22 +411,99 @@ export function parseMarkdownLite(text: string): MdBlock[] {
       blocks.push({ kind: 'heading', level: heading[1].length, spans: parseInline(heading[2]) });
       continue;
     }
-    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
-    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    if (bullet || numbered) {
+    // Blockquote: a run of consecutive ">" lines forms one quote
+    // block; the stripped inner text is parsed recursively, so
+    // paragraphs, lists etc. work inside quotes. A bare ">" line is
+    // a blank line inside the quote (it keeps the run — and the
+    // stream splitter's blank-line accounting — intact).
+    const quoteLine = /^\s*>\s?(.*)$/.exec(line);
+    if (quoteLine) {
       flushPara();
-      const ordered = Boolean(numbered);
-      if (!list || list.ordered !== ordered) {
-        flushList();
-        list = { ordered, items: [] };
+      flushList();
+      const inner: string[] = [quoteLine[1]];
+      while (li + 1 < lines.length) {
+        const next = /^\s*>\s?(.*)$/.exec(lines[li + 1]);
+        if (!next) break;
+        inner.push(next[1]);
+        li += 1;
       }
-      list.items.push(parseInline((bullet ?? numbered)![1]));
+      blocks.push({ kind: 'quote', blocks: parseMarkdownLite(inner.join('\n')) });
+      continue;
+    }
+    // Horizontal rule: 3+ of the same -, * or _ (spaces allowed
+    // between). Checked before list items so "- - -" is a rule.
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      flushPara();
+      flushList();
+      blocks.push({ kind: 'hr' });
+      continue;
+    }
+    const itemMatch = /^(\s*)([-*]|\d+[.)])\s+(.*)$/.exec(line);
+    if (itemMatch) {
+      flushPara();
+      const indent = itemMatch[1].replace(/\t/g, '    ').length;
+      const ordered = /\d/.test(itemMatch[2]);
+      let itemText = itemMatch[3];
+      // Task-list marker: "- [ ] …" / "- [x] …" renders as a
+      // checkbox item; the marker is not part of the text.
+      let taskChecked: boolean | undefined;
+      const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(itemText);
+      if (taskMatch) {
+        taskChecked = taskMatch[1] !== ' ';
+        itemText = taskMatch[2];
+      }
+      const item: MdListItem = { spans: parseInline(itemText) };
+      if (taskChecked !== undefined) {
+        item.task = true;
+        item.checked = taskChecked;
+      }
+      if (!list) list = { ordered, baseIndent: indent, items: [] };
+      if (indent > list.baseIndent && list.items.length) {
+        // One level of nesting: the item joins the previous item's
+        // sub-list (whose flavour comes from its first item). Any
+        // deeper indentation clamps into this same level.
+        const parent = list.items[list.items.length - 1];
+        if (!parent.sub) parent.sub = { ordered, items: [] };
+        parent.sub.items.push(item.spans);
+      } else {
+        if (list.ordered !== ordered) {
+          flushList();
+          list = { ordered, baseIndent: indent, items: [] };
+        }
+        list.items.push(item);
+      }
       continue;
     }
     if (!line.trim()) {
       flushPara();
       flushList();
       continue;
+    }
+    // Pipe table: this line is the header row and the NEXT line is a
+    // separator row of the same width. Body rows follow until a
+    // blank line or a line without a pipe; short rows are padded and
+    // long rows truncated to the header width. Without a valid
+    // separator the lines stay ordinary paragraph text.
+    if (line.includes('|') && li + 1 < lines.length) {
+      const aligns = parseTableSeparator(lines[li + 1]);
+      const headerCells = aligns ? splitTableRow(line) : [];
+      if (aligns && aligns.length === headerCells.length) {
+        flushPara();
+        flushList();
+        const header = headerCells.map((cell) => parseInline(cell));
+        const rows: MdSpan[][][] = [];
+        li += 2;
+        while (li < lines.length && lines[li].trim() && lines[li].includes('|')) {
+          const cells = splitTableRow(lines[li]);
+          const row: MdSpan[][] = [];
+          for (let c = 0; c < header.length; c++) row.push(parseInline(cells[c] ?? ''));
+          rows.push(row);
+          li += 1;
+        }
+        li -= 1; // the for-loop increment moves past the last row
+        blocks.push({ kind: 'table', header, aligns, rows });
+        continue;
+      }
     }
     flushList();
     para.push(line);
@@ -312,6 +530,17 @@ export function parseMarkdownLite(text: string): MdBlock[] {
  * boundary, and an unclosed fence swallows its blank lines, so they
  * never count as boundaries). The remainder is the `tail` — the one
  * block still being written, shown as plain text until it settles.
+ *
+ * Pipe tables are safe under the same rule: a table's rows are all
+ * non-blank lines (a blank line ends the table by definition, in the
+ * settled parse and the final parse alike), so a blank-line boundary
+ * can never fall inside a table — a table settles whole, once its
+ * terminating blank line lands, or at completion when the host parses
+ * the full text. It is never split across settled and tail.
+ * Blockquotes are safe the same way: every line of a quote run
+ * starts with ">" (a bare ">" line is the quote's internal blank
+ * line and is itself non-blank), so a run never straddles the
+ * boundary either — it settles whole or stays in the tail whole.
  */
 export function splitStreamText(text: string): { settled: string; tail: string } {
   const norm = text.replace(/\r\n/g, '\n');
@@ -448,9 +677,9 @@ export function completionFooter(status: string, summary: string, progress: stri
 }
 
 // ---------------------------------------------------------------------------
-// Hover timestamps — each turn explains when things happened. The
-// webview shows the text as a small chip pinned to the top corner of
-// the hovered turn (no floating tooltip).
+// Chat timestamps — WeChat-style: a small muted time line sits above
+// each side's bubble(s), always visible, no hover interaction. Same
+// day shows just "HH:mm"; anything older shows "M月D日 HH:mm".
 // ---------------------------------------------------------------------------
 
 function pad2(n: number): string {
@@ -458,41 +687,42 @@ function pad2(n: number): string {
 }
 
 /**
- * Format an ISO timestamp as "YYYY-MM-DD HH:mm:ss" in the viewer's
- * local time. Returns '' for empty or unparseable input so callers can
- * simply omit the chip.
+ * Format an ISO timestamp chat-style in the viewer's local time:
+ * "HH:mm" when the timestamp falls on the same local day as `now`,
+ * "M月D日 HH:mm" otherwise. Returns '' for empty or unparseable
+ * input so callers can simply omit the line.
  */
-export function formatTimestamp(iso: string): string {
+export function formatChatTime(iso: string, now: Date = new Date()): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return (
-    `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
-    `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
-  );
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  return sameDay ? hm : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 }
 
-/** Time chip text for the user's turn: when the task was sent. */
-export function sendTimeLabel(createdAt: string): string {
-  const t = formatTimestamp(createdAt);
-  return t ? `发送时间：${t}` : '';
+/** Timestamp line for the user's turn: when the task was sent. */
+export function userChatTime(createdAt: string, now: Date = new Date()): string {
+  return formatChatTime(createdAt, now);
 }
 
 /**
- * Time chip text for the assistant's turn: while the task is claimed,
- * the time Muse picked it up （已读时间 from claimed_at); once it
- * lands, the completion time (updated_at). '' when nothing meaningful
- * exists yet (e.g. still queued).
+ * Timestamp line for the assistant's turn: while the task is claimed,
+ * the time Muse picked it up (claimed_at); once it lands, the
+ * completion time (updated_at). '' when nothing meaningful exists
+ * yet (e.g. still queued).
  */
-export function receiveTimeLabel(status: string, claimedAt: string, updatedAt: string): string {
-  if (status === 'done' || status === 'failed') {
-    const t = formatTimestamp(updatedAt);
-    return t ? `完成时间：${t}` : '';
-  }
-  if (status === 'claimed') {
-    const t = formatTimestamp(claimedAt);
-    return t ? `已读时间：${t}` : '';
-  }
+export function assistantChatTime(
+  status: string,
+  claimedAt: string,
+  updatedAt: string,
+  now: Date = new Date(),
+): string {
+  if (status === 'done' || status === 'failed') return formatChatTime(updatedAt, now);
+  if (status === 'claimed') return formatChatTime(claimedAt, now);
   return '';
 }
 
@@ -502,7 +732,11 @@ export function receiveTimeLabel(status: string, claimedAt: string, updatedAt: s
  * lifted out, and the visible answer pre-parsed into markdown blocks.
  * Unknown or malformed entries are dropped rather than rendered.
  */
-export function prepareTaskItems(tasks: unknown, cap: number = TASK_LIST_CAP): TaskItem[] {
+export function prepareTaskItems(
+  tasks: unknown,
+  cap: number = TASK_LIST_CAP,
+  now: Date = new Date(),
+): TaskItem[] {
   if (!Array.isArray(tasks)) return [];
   const items: TaskItem[] = [];
   for (const raw of tasks) {
@@ -540,8 +774,8 @@ export function prepareTaskItems(tasks: unknown, cap: number = TASK_LIST_CAP): T
       createdAt,
       claimedAt,
       updatedAt,
-      userTimeLabel: sendTimeLabel(createdAt),
-      assistantTimeLabel: receiveTimeLabel(status, claimedAt, updatedAt),
+      userTimeText: userChatTime(createdAt, now),
+      assistantTimeText: assistantChatTime(status, claimedAt, updatedAt, now),
     });
   }
   items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -655,8 +889,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .icon-btn { background: transparent; border: none; color: var(--vscode-foreground); width: 24px; height: 24px; border-radius: 5px; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; opacity: 0.85; }
   .icon-btn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,0.2)); opacity: 1; }
   .icon-btn svg { width: 15px; height: 15px; }
-  .meta { padding: 4px 12px 0; color: var(--vscode-descriptionForeground); font-size: 0.85em; word-break: break-all; }
-  #stream { flex: 1; overflow-y: auto; padding: 12px; }
+  .meta { padding: 6px 12px 12px; color: var(--vscode-descriptionForeground); font-size: 0.85em; word-break: break-all; }
+  #stream { flex: 1; overflow-y: auto; padding: 2px 12px 12px; }
   .convo { margin-bottom: 14px; }
   .turn { display: flex; position: relative; }
   .copy-btn { position: absolute; top: 2px; z-index: 2; width: 22px; height: 22px; border-radius: 5px; border: 1px solid var(--vscode-editorHoverWidget-border, rgba(128,128,128,0.35)); background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; opacity: 0; transition: opacity 0.15s ease; }
@@ -667,7 +901,9 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .copy-btn.copied { opacity: 1; color: var(--vscode-testing-iconPassed, #3fb27f); }
   .icon-btn.copied { color: var(--vscode-testing-iconPassed, #3fb27f); opacity: 1; }
   .turn.user { justify-content: flex-end; }
-  .turn.assistant { justify-content: flex-start; margin-top: 6px; }
+  .turn.assistant { flex-direction: column; align-items: flex-start; margin-top: 2px; }
+  .time-line { text-align: center; color: var(--vscode-descriptionForeground); font-size: 0.8em; margin: 2px 0 5px; }
+  .assistant-stack { display: flex; flex-direction: column; gap: 6px; max-width: 88%; }
   .bubble { border-radius: 12px; padding: 7px 11px; max-width: 88%; white-space: pre-wrap; word-break: break-word; }
   .user-bubble { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-bottom-right-radius: 4px; }
   .assistant-bubble { background: var(--vscode-editorWidget-background, rgba(128,128,128,0.14)); border-bottom-left-radius: 4px; white-space: normal; }
@@ -680,10 +916,6 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .receipt.failed { color: var(--vscode-errorForeground); }
   .stream-text { white-space: pre-wrap; word-break: break-word; line-height: var(--answer-line-height); }
   .answer-footer { margin-top: 6px; font-size: 0.85em; color: var(--vscode-descriptionForeground); white-space: pre-wrap; word-break: break-word; }
-  .time-chip { position: absolute; top: -9px; z-index: 3; pointer-events: none; display: none; background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background)); color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-editorHoverWidget-border, rgba(128,128,128,0.35)); border-radius: 999px; padding: 1px 7px; font-size: 0.78em; line-height: 1.5; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
-  .turn:hover .time-chip:not(:empty) { display: block; }
-  .turn.user .time-chip { right: 0; }
-  .turn.assistant .time-chip { left: 0; }
   .activity { display: none; align-items: center; gap: 6px; margin-left: 5px; vertical-align: baseline; }
   .activity.on { display: inline-flex; }
   .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-focusBorder); animation: pulse 1.2s ease-in-out infinite; flex: none; }
@@ -704,6 +936,18 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .answer code { font-family: var(--vscode-editor-font-family); font-size: 0.92em; background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.18)); padding: 0 3px; border-radius: 3px; white-space: pre-wrap; }
   .answer pre { background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.14)); border-radius: 6px; padding: var(--space-block) 10px; overflow-x: auto; margin: 0 0 var(--space-block); }
   .answer pre code { background: transparent; padding: 0; white-space: pre; }
+  .table-wrap { overflow-x: auto; margin: 0 0 var(--space-block); }
+  .answer table { border-collapse: collapse; }
+  .answer th, .answer td { border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); padding: 4px 8px; text-align: left; }
+  .answer th { background: var(--vscode-editorWidget-background, rgba(128,128,128,0.14)); font-weight: 600; }
+  .answer blockquote { margin: 0 0 var(--space-block); padding: 2px 10px; border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-focusBorder)); background: var(--vscode-textBlockQuote-background, transparent); color: var(--vscode-textBlockQuote-foreground, var(--vscode-descriptionForeground)); }
+  .answer blockquote > :first-child { margin-top: 0; }
+  .answer blockquote > :last-child { margin-bottom: 0; }
+  .answer hr { border: none; border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); margin: var(--space-block) 0; }
+  .answer a { color: var(--vscode-textLink-foreground); text-decoration: none; cursor: pointer; }
+  .answer a:hover { color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground)); text-decoration: underline; }
+  .answer li.task { list-style: none; }
+  .answer li.task input { margin: 0 5px 0 -17px; vertical-align: -2px; }
   .empty { color: var(--vscode-descriptionForeground); padding: 8px 2px; }
   .load-error { color: var(--vscode-errorForeground); margin-bottom: 10px; }
   footer { flex: none; padding: 0 10px 10px; }
@@ -802,7 +1046,25 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   function renderSpans(parent, spans) {
     for (const span of spans || []) {
       if (span.kind === 'bold') parent.appendChild(el('strong', '', span.text));
+      else if (span.kind === 'italic') parent.appendChild(el('em', '', span.text));
+      else if (span.kind === 'strike') parent.appendChild(el('del', '', span.text));
       else if (span.kind === 'code') parent.appendChild(el('code', '', span.text));
+      else if (span.kind === 'link' || span.kind === 'image') {
+        // Links and image placeholders never navigate inside the
+        // webview: the click is handed to the host, which opens the
+        // URL externally (and re-checks the scheme). Images are not
+        // loaded — they render as a link-styled "[图片：alt]" chip.
+        const label = span.kind === 'image'
+          ? (span.text ? '[图片：' + span.text + ']' : '[图片]')
+          : span.text;
+        const a = el('a', '', label);
+        a.setAttribute('href', span.href);
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          vscode.postMessage({ type: 'openExternal', url: span.href });
+        });
+        parent.appendChild(a);
+      }
       else parent.appendChild(document.createTextNode(span.text));
     }
   }
@@ -821,10 +1083,62 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         const list = el(block.ordered ? 'ol' : 'ul');
         for (const item of block.items) {
           const li = el('li');
-          renderSpans(li, item);
+          if (item.task) {
+            li.className = 'task';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.disabled = true;
+            if (item.checked) box.checked = true;
+            li.appendChild(box);
+          }
+          renderSpans(li, item.spans);
+          if (item.sub) {
+            const sub = el(item.sub.ordered ? 'ol' : 'ul');
+            for (const subItem of item.sub.items) {
+              const subLi = el('li');
+              renderSpans(subLi, subItem);
+              sub.appendChild(subLi);
+            }
+            li.appendChild(sub);
+          }
           list.appendChild(li);
         }
         parent.appendChild(list);
+      } else if (block.kind === 'quote') {
+        const quote = el('blockquote');
+        renderBlocks(quote, block.blocks);
+        parent.appendChild(quote);
+      } else if (block.kind === 'hr') {
+        parent.appendChild(el('hr'));
+      } else if (block.kind === 'table') {
+        const wrap = el('div', 'table-wrap');
+        const table = el('table');
+        const thead = el('thead');
+        const headRow = el('tr');
+        (block.header || []).forEach((cell, i) => {
+          const th = el('th');
+          const align = (block.aligns || [])[i];
+          if (align) th.style.textAlign = align;
+          renderSpans(th, cell);
+          headRow.appendChild(th);
+        });
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+        const tbody = el('tbody');
+        for (const row of block.rows || []) {
+          const tr = el('tr');
+          row.forEach((cell, i) => {
+            const td = el('td');
+            const align = (block.aligns || [])[i];
+            if (align) td.style.textAlign = align;
+            renderSpans(td, cell);
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        parent.appendChild(wrap);
       } else {
         const p = el('p');
         renderSpans(p, block.spans);
@@ -838,16 +1152,23 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   // its DOM nodes between polls (turns are keyed by task id) and only
   // the delta is applied — a status change touches only the receipt,
   // the activity indicator and the footer, never the answer nodes.
-  // While a task is claimed, the answer streams formatted at block
-  // level: settled blocks (blank-line terminated, pre-parsed by the
-  // host) are appended once and never touched again; only the
-  // trailing still-growing block is plain text, updated in place.
-  // When the task lands, the tail is finalised by appending the
-  // remaining parsed blocks — the streamed body is never replaced —
-  // and only a minimal status line appears in the footer.
+  // Every top-level section of the answer is its OWN assistant
+  // bubble, so consecutive replies read as separate messages. While
+  // a task is claimed, the answer streams formatted at block level:
+  // settled blocks (blank-line terminated, pre-parsed by the host)
+  // are appended once — each as a new bubble — and never touched
+  // again; only the trailing still-growing block is plain text in
+  // the current (last) bubble, updated in place. When the task
+  // lands, the tail bubble is retired and the remaining parsed
+  // blocks are appended as bubbles — the streamed body is never
+  // replaced — and only a minimal status line appears in the footer.
   // ------------------------------------------------------------------
   const turns = new Map();
   let noticeEl = null;
+  // False until the first state render lands: the initial scroll to
+  // the bottom is instant; later auto-scrolls (only while the user is
+  // already near the bottom) animate, so new content visibly rolls in.
+  let hasRendered = false;
 
   function setNotice(text, className) {
     if (text) {
@@ -924,11 +1245,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }, 1200);
   }
 
-  // --- hover timestamps: each turn carries a small time chip pinned
-  // to the top corner of its bubble area (right for the user's turn,
-  // left for the assistant's). Pure CSS :hover reveals it — the chip
-  // is absolutely positioned inside the turn, so it never shifts the
-  // layout, and it hides itself when the pointer leaves the turn. ---
+  // --- chat timestamps: each side of a turn gets a small muted,
+  // centered time line above its bubble(s) (WeChat-style) — the
+  // user's send time above the user bubble, the assistant's read /
+  // completion time above the assistant bubbles. Always visible;
+  // the text is pre-formatted by the host (formatChatTime). ---
 
   // Mirror of planBlockAppend in the host's panelView.ts.
   function planBlockAppend(renderedCount, nextCount) {
@@ -936,20 +1257,47 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     return { reset: false, appendFrom: renderedCount };
   }
 
-  function resetStream(rec) {
-    rec.settledBox.textContent = '';
-    rec.tailEl.textContent = '';
+  // One settled answer section = one assistant bubble, inserted into
+  // the stack just before the always-last tail bubble.
+  function addAssistantBubble(rec, block) {
+    const bubble = el('div', 'bubble assistant-bubble');
+    const box = el('div', 'answer');
+    renderBlocks(box, [block]);
+    bubble.appendChild(box);
+    rec.stack.insertBefore(bubble, rec.tailBubble);
+  }
+
+  // Fallback bubble for a plain-text answer with no parsed blocks.
+  function addAssistantTextBubble(rec, text) {
+    const bubble = el('div', 'bubble assistant-bubble');
+    const box = el('div', 'answer');
+    box.appendChild(el('p', '', text));
+    bubble.appendChild(box);
+    rec.stack.insertBefore(bubble, rec.tailBubble);
+  }
+
+  function clearSettledBubbles(rec) {
+    for (const child of [...rec.stack.children]) {
+      if (child !== rec.tailBubble) child.remove();
+    }
     rec.settledCount = 0;
+  }
+
+  function resetStream(rec) {
+    clearSettledBubbles(rec);
+    rec.tailEl.textContent = '';
     rec.tailText = '';
+    rec.tailBubble.style.display = 'none';
   }
 
   function createTurn(t) {
     const root = el('div', 'convo');
+    const userTimeLine = el('div', 'time-line');
+    userTimeLine.style.display = 'none';
+    root.appendChild(userTimeLine);
     const userTurn = el('div', 'turn user');
     const userBubble = el('div', 'bubble user-bubble', t.instruction);
     userTurn.appendChild(userBubble);
-    const userTimeChip = el('div', 'time-chip');
-    userTurn.appendChild(userTimeChip);
     root.appendChild(userTurn);
 
     const receipt = el('div', 'receipt');
@@ -959,13 +1307,18 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     receipt.appendChild(receiptLabel);
     root.appendChild(receipt);
 
+    const assistantTimeLine = el('div', 'time-line');
+    assistantTimeLine.style.display = 'none';
+    root.appendChild(assistantTimeLine);
     const assistantTurn = el('div', 'turn assistant');
-    const bubble = el('div', 'bubble assistant-bubble');
-    const settledBox = el('div', 'answer');
+    const stack = el('div', 'assistant-stack');
+    // The tail bubble is the stack's permanent last child: it holds
+    // the still-growing plain-text block and the activity indicator.
+    // Settled section bubbles are inserted before it; at completion
+    // it is hidden and the remaining sections take its place.
+    const tailBubble = el('div', 'bubble assistant-bubble');
     const tailEl = el('div', 'stream-text');
     tailEl.style.display = 'none';
-    const footerEl = el('div', 'answer-footer');
-    footerEl.style.display = 'none';
     const activity = el('span', 'activity');
     activity.appendChild(el('span', 'pulse-dot'));
     const dots = el('span', 'dots');
@@ -973,13 +1326,14 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     dots.appendChild(el('span', '', '.'));
     dots.appendChild(el('span', '', '.'));
     activity.appendChild(dots);
-    bubble.appendChild(settledBox);
-    bubble.appendChild(tailEl);
-    bubble.appendChild(footerEl);
-    bubble.appendChild(activity);
-    assistantTurn.appendChild(bubble);
-    const assistantTimeChip = el('div', 'time-chip');
-    assistantTurn.appendChild(assistantTimeChip);
+    tailBubble.appendChild(tailEl);
+    tailBubble.appendChild(activity);
+    tailBubble.style.display = 'none';
+    stack.appendChild(tailBubble);
+    const footerEl = el('div', 'answer-footer');
+    footerEl.style.display = 'none';
+    assistantTurn.appendChild(stack);
+    assistantTurn.appendChild(footerEl);
     root.appendChild(assistantTurn);
 
     const userCopyBtn = el('button', 'copy-btn');
@@ -993,8 +1347,8 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
 
     const rec = {
       root, userBubble, receipt, checks, receiptLabel,
-      assistantTurn, bubble, settledBox, tailEl, footerEl, activity,
-      userTimeChip, assistantTimeChip,
+      assistantTurn, stack, tailBubble, tailEl, footerEl, activity,
+      userTimeLine, assistantTimeLine,
       instruction: t.instruction, status: '', mode: 'none',
       settledCount: 0, tailText: '', userTimeText: '', assistantTimeText: '',
       copyUserText: '', copyAssistantText: '',
@@ -1027,15 +1381,16 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     }
     rec.copyUserText = t.instructionText || t.instruction || '';
     rec.copyAssistantText = t.answer || '';
-    const userTime = t.userTimeLabel || '';
+    const userTime = t.userTimeText || '';
     if (rec.userTimeText !== userTime) {
       rec.userTimeText = userTime;
-      rec.userTimeChip.textContent = userTime;
+      rec.userTimeLine.textContent = userTime;
+      rec.userTimeLine.style.display = userTime ? '' : 'none';
     }
-    const assistantTime = t.assistantTimeLabel || '';
+    const assistantTime = t.assistantTimeText || '';
     if (rec.assistantTimeText !== assistantTime) {
       rec.assistantTimeText = assistantTime;
-      rec.assistantTimeChip.textContent = assistantTime;
+      rec.assistantTimeLine.textContent = assistantTime;
     }
     if (rec.status !== t.status) {
       rec.status = t.status;
@@ -1048,45 +1403,46 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         rec.mode = 'streaming';
         resetStream(rec);
       }
-      // Formatted streaming: append the newly settled blocks once;
-      // blocks already on screen are never touched again.
+      // Formatted streaming: each newly settled block becomes its own
+      // bubble, appended once; bubbles already on screen are never
+      // touched again.
       const blocks = t.streamSettledBlocks || [];
       const plan = planBlockAppend(rec.settledCount, blocks.length);
-      if (plan.reset) {
-        rec.settledBox.textContent = '';
-        rec.settledCount = 0;
-      }
-      if (plan.appendFrom < blocks.length) {
-        renderBlocks(rec.settledBox, blocks.slice(plan.appendFrom));
+      if (plan.reset) clearSettledBubbles(rec);
+      for (let i = plan.appendFrom; i < blocks.length; i++) {
+        addAssistantBubble(rec, blocks[i]);
       }
       rec.settledCount = blocks.length;
-      // The still-growing tail block is the only plain-text part.
+      // The still-growing tail block is the only plain-text part; it
+      // lives in the tail bubble (visible for the activity indicator
+      // even before any text lands).
       const tail = t.streamTail || '';
       if (tail !== rec.tailText) {
         rec.tailEl.textContent = tail;
         rec.tailText = tail;
       }
       rec.tailEl.style.display = tail ? '' : 'none';
+      rec.tailBubble.style.display = '';
     } else if (t.status === 'done' || t.status === 'failed') {
       rec.activity.className = 'activity';
       if (rec.mode !== 'final') {
         rec.mode = 'final';
         // Finalise in place: the streamed settled blocks are a prefix
-        // of the final parse, so only the remainder is appended and
-        // the tail is cleared — the body the user watched is kept.
+        // of the final parse, so only the remainder is appended — as
+        // their own bubbles — and the tail bubble retires. The body
+        // the user watched is kept, never replaced.
         const blocks = t.answerBlocks || [];
         const plan = planBlockAppend(rec.settledCount, blocks.length);
-        if (plan.reset) rec.settledBox.textContent = '';
+        if (plan.reset) clearSettledBubbles(rec);
         const from = plan.reset ? 0 : plan.appendFrom;
-        if (from < blocks.length) {
-          renderBlocks(rec.settledBox, blocks.slice(from));
-        } else if (!blocks.length && t.answer) {
-          rec.settledBox.appendChild(el('p', '', t.answer));
+        for (let i = from; i < blocks.length; i++) {
+          addAssistantBubble(rec, blocks[i]);
         }
+        if (!blocks.length && t.answer) addAssistantTextBubble(rec, t.answer);
         rec.settledCount = blocks.length;
         rec.tailEl.textContent = '';
         rec.tailText = '';
-        rec.tailEl.style.display = 'none';
+        rec.tailBubble.style.display = 'none';
         const footer = t.answerFooter || '';
         rec.footerEl.textContent = footer;
         rec.footerEl.style.display = footer ? '' : 'none';
@@ -1103,6 +1459,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         rec.footerEl.style.display = 'none';
       }
     }
+    // The assistant time line rides on the assistant turn's
+    // visibility: no line while there is nothing to show under it.
+    rec.assistantTimeLine.style.display =
+      rec.assistantTimeText && rec.assistantTurn.style.display !== 'none' ? '' : 'none';
   }
 
   function render(state) {
@@ -1156,7 +1516,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
         }
       }
     }
-    if (wasNearBottom) stream.scrollTop = stream.scrollHeight;
+    if (wasNearBottom) {
+      if (hasRendered) stream.scrollTo({ top: stream.scrollHeight, behavior: 'smooth' });
+      else stream.scrollTop = stream.scrollHeight;
+    }
+    hasRendered = true;
   }
 
   function autoGrow() {

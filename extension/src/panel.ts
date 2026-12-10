@@ -6,6 +6,7 @@
 //   webview → host: { type: 'send', instruction } | { type: 'refresh' }
 //                   | { type: 'toggleConnection' } | { type: 'openSettings' }
 //                   | { type: 'copy', key, text } | { type: 'copyAll' }
+//                   | { type: 'openExternal', url }
 //   host → webview: { type: 'state', … } | { type: 'sent' }
 //                   | { type: 'sendError', error }
 //                   | { type: 'copied', key } | { type: 'copyError', error }
@@ -77,7 +78,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     view.webview.html = buildPanelHtml(randomBytes(16).toString('base64'), view.webview.cspSource);
 
     view.webview.onDidReceiveMessage(
-      (msg: { type?: string; instruction?: string; text?: string; key?: string }) => {
+      (msg: { type?: string; instruction?: string; text?: string; key?: string; url?: string }) => {
         if (msg.type === 'refresh') {
           void this.refresh();
         } else if (msg.type === 'send') {
@@ -90,6 +91,8 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           void this.handleCopy(String(msg.key ?? ''), String(msg.text ?? ''));
         } else if (msg.type === 'copyAll') {
           void this.handleCopyAll();
+        } else if (msg.type === 'openExternal') {
+          this.openExternal(String(msg.url ?? ''));
         }
       },
     );
@@ -151,6 +154,23 @@ export class PanelProvider implements vscode.WebviewViewProvider {
       this.timer = undefined;
     }
     this.timerIntervalMs = 0;
+  }
+
+  /**
+   * Open a link/image URL from an answer in the user's browser.
+   * Links never navigate inside the webview; the parser only emits
+   * http/https link spans, and the scheme is re-checked here as
+   * defence in depth before anything is handed to the OS.
+   */
+  private openExternal(url: string): void {
+    let uri: vscode.Uri;
+    try {
+      uri = vscode.Uri.parse(url);
+    } catch {
+      return;
+    }
+    if (uri.scheme !== 'http' && uri.scheme !== 'https') return;
+    void vscode.env.openExternal(uri);
   }
 
   /** Write `text` to the clipboard and ack so the webview can flash
