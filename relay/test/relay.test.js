@@ -157,6 +157,56 @@ test('task flow: device submits, muse claims once, result lands', async () => {
   assert.equal(fetched.data.status, 'done');
 });
 
+async function raw(path) {
+  const res = await fetch(`${base}${path}`);
+  return { status: res.status, type: res.headers.get('content-type') || '', text: await res.text() };
+}
+
+test('landing and admin console pages are served without auth', async () => {
+  const landing = await raw('/');
+  assert.equal(landing.status, 200);
+  assert.match(landing.type, /text\/html/);
+  assert.ok(landing.text.includes('href="/admin"'));
+
+  const admin = await raw('/admin');
+  assert.equal(admin.status, 200);
+  assert.match(admin.type, /text\/html/);
+  assert.ok(admin.text.includes('<title>Muse Bridge Relay Admin Console</title>'));
+  // The page is static: it must not embed either relay token.
+  assert.ok(!admin.text.includes(ADMIN));
+  assert.ok(!admin.text.includes(MUSE));
+});
+
+test('admin task listing: admin only, newest first, limit honoured', async () => {
+  const noToken = await api('GET', '/v1/tasks');
+  assert.equal(noToken.status, 403);
+
+  const wrongToken = await api('GET', '/v1/tasks', { token: 'not-the-admin-token' });
+  assert.equal(wrongToken.status, 403);
+
+  const museScope = await api('GET', '/v1/tasks', { token: MUSE });
+  assert.equal(museScope.status, 403);
+
+  // A second, newer task from the same device (created in the flow test).
+  const created = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'second task for listing' },
+  });
+  assert.equal(created.status, 201);
+
+  const list = await api('GET', '/v1/tasks', { token: ADMIN });
+  assert.equal(list.status, 200);
+  assert.equal(list.data.tasks.length, 2);
+  assert.equal(list.data.tasks[0].id, created.data.id);
+  assert.equal(list.data.tasks[1].instruction, 'explain main()');
+  assert.equal(list.data.tasks[1].status, 'done');
+
+  const limited = await api('GET', '/v1/tasks?limit=1', { token: ADMIN });
+  assert.equal(limited.status, 200);
+  assert.equal(limited.data.tasks.length, 1);
+  assert.equal(limited.data.tasks[0].id, created.data.id);
+});
+
 test('revoked device can no longer connect or submit', async () => {
   const created = await api('POST', '/v1/devices', { token: ADMIN, body: { label: 'to revoke' } });
   const id2 = created.data.device_id;

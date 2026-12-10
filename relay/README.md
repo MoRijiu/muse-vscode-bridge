@@ -33,9 +33,17 @@ public internet.
 npm test   # node --test: full flow with a mock extension over WebSocket
 ```
 
+## Operator console
+
+`GET /` serves a minimal landing page and `GET /admin` a self-contained
+admin console (devices, tasks, revoke). The pages are static; the console
+calls the API with the admin token, kept only in the browser tab's
+session storage.
+
 ## Layout
 
 - `src/index.js` — entry point (env config, startup checks)
 - `src/server.js` — HTTP API + WebSocket routing, auth scopes, idempotent
   tool calls, stale-claim recycling
+- `src/adminConsole.js` — the static landing/admin console pages
 - `src/store.js` — device/task store (in-memory or JSON file)
