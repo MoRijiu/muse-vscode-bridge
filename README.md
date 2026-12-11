@@ -4,6 +4,8 @@
 
 > Unofficial community project. Not affiliated with, endorsed by, or supported by Meta. "Muse" is a product of Meta Platforms, Inc.; this project only builds on publicly available Muse mechanisms (hooks, custom connectors / MCP, and the agent runtime).
 
+📖 **User guide / 使用教程（网页版，中英双语）：** https://morijiu.github.io/muse-vscode-bridge/
+
 [简体中文说明见下方](#简体中文)
 
 ## What is this?
