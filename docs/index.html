@@ -223,6 +223,8 @@ footer{border-top:1px solid var(--border);margin-top:52px;padding:26px 0 8px;col
       <li>删除先进<strong>回收站</strong>，能捞回来。</li>
       <li>想彻底关掉写入：把设置 <code>museBridge.allowWrites</code> 设为 <code>false</code>，写调用会直接以 <code>writes_disabled</code> 失败。</li>
     </ul>
+    <h3>还有一类：执行命令</h3>
+    <p>Muse 还能<strong>在工作区里运行命令</strong>（<code>run_command</code>：跑构建、跑测试、看 git 状态），输出和退出码会回到它手里。把关方式和写文件同构：默认每条命令先在面板里出一张<strong>命令确认卡</strong>（命令原文、工作目录、时限都在上面），你点<strong>批准运行</strong>才执行，两分钟没决定就当拒绝；把 <code>museBridge.commandApproval</code> 设为 <code>auto</code> 后，只有你写进 <code>museBridge.commandAllowlist</code> 白名单的命令前缀能免卡直接跑，其余照样先问。命令在后台 shell 里运行，工作目录不出工作区，默认 120 秒超时强杀。彻底关掉：<code>museBridge.allowCommands</code> 设为 <code>false</code>。</p>
   </section>
 
   <section id="zh-settings">
@@ -232,6 +234,9 @@ footer{border-top:1px solid var(--border);margin-top:52px;padding:26px 0 8px;col
       <tr><td><code>museBridge.relayUrl</code></td><td><code>https://bridge.test.morijiu.cn</code></td><td>本设备要连接的中继地址。改成你自建的中继即可，改完自动断开并按新地址重连。</td></tr>
       <tr><td><code>museBridge.writeApproval</code></td><td><code>ask</code></td><td>写入怎么批准。<code>ask</code>：每处改动先在面板出确认卡片，你点批准才落盘；<code>auto</code>：立即落盘并记入变更日志供事后核对。也可以直接在面板输入框那一行切换。</td></tr>
       <tr><td><code>museBridge.allowWrites</code></td><td><code>true</code></td><td>是否允许 Muse 写文件。默认开启；设为 <code>false</code> 可让这台设备拒绝一切写入。</td></tr>
+      <tr><td><code>museBridge.allowCommands</code></td><td><code>true</code></td><td>是否允许 Muse 运行命令。默认开启；设为 <code>false</code> 可让这台设备拒绝一切命令。</td></tr>
+      <tr><td><code>museBridge.commandApproval</code></td><td><code>ask</code></td><td>命令怎么批准。<code>ask</code>：每条命令先在面板出确认卡片，你点批准运行才执行；<code>auto</code>：白名单内的命令直接运行，其余仍旧先问。只在设置里改，面板里没有选择器。</td></tr>
+      <tr><td><code>museBridge.commandAllowlist</code></td><td><code>[]</code></td><td><code>auto</code> 模式下可免卡运行的命令前缀（大小写不敏感、须落在词边界上），例如 <code>npm test</code>、<code>git status</code>。</td></tr>
     </table>
     <div class="note"><p><code>museBridge.deviceId</code> 是旧版管理员预置配对流程的设置，留空即可——自注册设备的编号存在 SecretStorage 里。<code>museBridge.mode</code> 同样已弃用、会被忽略：权限不再分模式。</p></div>
   </section>
@@ -418,6 +423,8 @@ docker run --rm \
       <li>Deletes go to the <strong>trash</strong> first, so they can be recovered.</li>
       <li>To refuse writes entirely on a device, set <code>museBridge.allowWrites</code> to <code>false</code> — write calls then fail with <code>writes_disabled</code>.</li>
     </ul>
+    <h3>One more kind: running commands</h3>
+    <p>Muse can also <strong>run commands in the workspace</strong> (<code>run_command</code>: builds, tests, git status), with the output and exit code returned to it. The gate mirrors writes: by default every command first appears as a <strong>command confirmation card</strong> in the panel (the exact command line, working directory and time limit), and runs only when you click approve — no decision within two minutes counts as a no. With <code>museBridge.commandApproval</code> set to <code>auto</code>, only command prefixes on your <code>museBridge.commandAllowlist</code> run without a card; everything else still asks. Commands run in a background shell, confined to a workspace working directory, with a 120-second default kill window. To refuse commands entirely, set <code>museBridge.allowCommands</code> to <code>false</code>.</p>
   </section>
 
   <section id="en-settings">
@@ -427,6 +434,9 @@ docker run --rm \
       <tr><td><code>museBridge.relayUrl</code></td><td><code>https://bridge.test.morijiu.cn</code></td><td>Base URL of the relay this device connects to. Point it at your own relay to self-host; the extension disconnects and reconnects automatically.</td></tr>
       <tr><td><code>museBridge.writeApproval</code></td><td><code>ask</code></td><td>How writes are approved. <code>ask</code>: every change appears as a confirmation card with a diff in the panel and applies only when you approve it there. <code>auto</code>: changes apply immediately and are recorded in the panel's change log with diffs for review. You can also switch it from the selector in the composer footer.</td></tr>
       <tr><td><code>museBridge.allowWrites</code></td><td><code>true</code></td><td>Allow Muse to write files. On by default; set to <code>false</code> to make this device refuse all writes.</td></tr>
+      <tr><td><code>museBridge.allowCommands</code></td><td><code>true</code></td><td>Allow Muse to run commands. On by default; set to <code>false</code> to make this device refuse all commands.</td></tr>
+      <tr><td><code>museBridge.commandApproval</code></td><td><code>ask</code></td><td>How commands are approved. <code>ask</code>: every command appears as a confirmation card in the panel first and runs only when you approve it; <code>auto</code>: allowlisted commands run immediately, everything else still asks. Settings only — there is no panel selector.</td></tr>
+      <tr><td><code>museBridge.commandAllowlist</code></td><td><code>[]</code></td><td>Command prefixes that may run without a card in <code>auto</code> mode (case-insensitive, word-boundary prefix match), e.g. <code>npm test</code>, <code>git status</code>.</td></tr>
     </table>
     <div class="note"><p>The <code>museBridge.deviceId</code> setting belongs to a legacy, admin-provisioned pairing flow — leave it empty; self-registered devices keep their id in SecretStorage. The <code>museBridge.mode</code> setting is likewise deprecated and ignored: permissions are not modal.</p></div>
   </section>

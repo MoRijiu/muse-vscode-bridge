@@ -8,6 +8,39 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.7.0
+
+- **New tool: `run_command` (Phase 3)**. Muse can run a shell
+  command in the workspace and gets back its capped stdout/stderr,
+  exit code and a timeout flag. Commands run in a background shell
+  with the working directory confined to the workspace, a default
+  120 s kill window (180 s max).
+- **Approval mirrors writes**: `museBridge.allowCommands` is the
+  master switch (on by default; off = `commands_disabled`).
+  `museBridge.commandApproval` decides how a command lands —
+  `ask` (default): every command first appears as a confirmation
+  card in the panel with the exact command line, its directory
+  and its time limit, and runs only when you approve it there
+  (two-minute decision window); `auto`: commands matching your
+  `museBridge.commandAllowlist` (case-insensitive prefix match)
+  run immediately, everything else still asks. Both settings live
+  in Settings only — no panel selector, and a bridge task can
+  never change them.
+
+- **新工具 `run_command`（三期）**：Muse 可以在工作区里运行
+  shell 命令，拿回封顶后的标准输出/错误、退出码与超时标记。
+  命令在后台 shell 中运行，工作目录限定在工作区内，默认
+  120 秒超时强杀（最长 180 秒）。
+- **把关方式与写文件同构**：`museBridge.allowCommands` 是总
+  开关（默认开；关掉即 `commands_disabled`）。
+  `museBridge.commandApproval` 决定命令如何执行——`ask`
+  （默认）：每条命令先在面板里出现一张确认卡片，命令原文、
+  工作目录、时限都在上面，你点批准运行才执行（两分钟决策
+  窗口）；`auto`：与你的 `museBridge.commandAllowlist`
+  （大小写不敏感的前缀匹配）命中的命令直接运行，其余仍旧
+  先问。两个设置都只在设置里改——面板里没有选择器，桥上的
+  任务也永远改不了。
+
 ## 0.6.8
 
 - **Faster "working" feedback**: the Muse-side watcher now

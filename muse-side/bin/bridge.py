@@ -60,8 +60,10 @@ CALL_TIMEOUT_S = 130  # default HTTP wait for a tool call; see below
 # VS Code; the extension's local confirmation window is 300s and the
 # relay caps tool calls at 330s. A write call therefore asks for the
 # full window by default (an explicit --timeout-ms still wins), while
-# read tools keep the relay's 30s default.
-WRITE_TOOLS = {"write_file", "edit_file", "delete_file"}
+# read tools keep the relay's 30s default. run_command (Phase 3)
+# blocks the same way (its own 120s confirmation window plus up to
+# 180s of execution), so it shares the full window.
+WRITE_TOOLS = {"write_file", "edit_file", "delete_file", "run_command"}
 WRITE_CALL_TIMEOUT_MS = 330_000
 
 

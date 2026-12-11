@@ -19,6 +19,9 @@ import { dispatchTool } from './tools';
 import { createWriteHost } from './writeTools';
 import type { WriteHost } from './writeOps';
 import { WriteUiCenter } from './writeUi';
+import { createCommandHost } from './commandTools';
+import type { CommandHost } from './commandOps';
+import { CommandUiCenter } from './commandUi';
 import { buildHistory } from './history';
 import { resolveWorkspacePath } from './pathGuard';
 import { fetchDeviceSelf, getTask, listOwnTasks, registerDevice, submitTask } from './relayClient';
@@ -58,6 +61,13 @@ let writeHost: WriteHost | undefined;
 /** Panel write-UI state: pending confirmation cards + the session
  *  change log (writeUi.ts). In-memory only, created in activate(). */
 let writeUi: WriteUiCenter | undefined;
+/** Host for the Phase 3 execution tool (gate + local confirmation +
+ *  process runner). Created in activate(); settings read fresh on
+ *  every call, like the write host. */
+let commandHost: CommandHost | undefined;
+/** Panel command-UI state: pending command confirmation cards
+ *  (commandUi.ts). In-memory only, created in activate(). */
+let commandUi: CommandUiCenter | undefined;
 /** New-conversation boundary: the id of the newest task when the
  *  user last pressed 「新对话」; submissions build their history only
  *  from tasks after it. Persisted in globalState so the reset
@@ -413,9 +423,16 @@ async function handleMessage(socket: WebSocket, raw: string): Promise<void> {
     const callId = String(msg.call_id ?? '');
     const tool = String(msg.tool ?? '');
     const args = (msg.args ?? {}) as Record<string, unknown>;
-    log(`tool_call ${tool} call_id=${callId} args=${summarizeArgs(args)}`);
+    // Command lines are never written to the log (same rule as file
+    // contents in the write path): for run_command the audit line
+    // carries only the command's length and its working directory.
+    log(
+      tool === 'run_command'
+        ? `tool_call ${tool} call_id=${callId} args={command: <${String(args.command ?? '').length} chars>, cwd: ${JSON.stringify(args.cwd ?? null)}}`
+        : `tool_call ${tool} call_id=${callId} args=${summarizeArgs(args)}`,
+    );
     try {
-      const result = await dispatchTool(tool, args, writeHost);
+      const result = await dispatchTool(tool, args, writeHost, commandHost);
       log(`tool_result ${tool} call_id=${callId} ok`);
       if (socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'tool_result', call_id: callId, ok: true, result }));
@@ -585,10 +602,21 @@ export function activate(context: vscode.ExtensionContext): void {
     panel?.reveal();
     void panel?.refresh();
   };
+  const cmdCenter = new CommandUiCenter();
+  commandUi = cmdCenter;
+  commandHost = createCommandHost(cmdCenter);
+  // Same wiring for command confirmations.
+  cmdCenter.onChange = () => void panel?.refresh();
+  cmdCenter.onNewPending = () => {
+    panel?.reveal();
+    void panel?.refresh();
+  };
   context.subscriptions.push({
     dispose: () => {
       writeHost = undefined;
       writeUi = undefined;
+      commandHost = undefined;
+      commandUi = undefined;
       extensionContext = undefined;
     },
   });
@@ -672,6 +700,12 @@ export function activate(context: vscode.ExtensionContext): void {
         log(`write approval mode set to ${mode} from the panel`);
       },
       newConversation: () => void startNewConversation(),
+    },
+    commandUi: {
+      listCommandConfirmations: () => cmdCenter.listConfirmations(),
+      decideCommand: (id, decision) => {
+        cmdCenter.decide(id, decision);
+      },
     },
   });
   context.subscriptions.push(

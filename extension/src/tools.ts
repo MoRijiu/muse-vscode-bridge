@@ -11,7 +11,13 @@
 // writeUi.ts: a panel confirmation card in ask mode, immediate
 // application in auto mode) before anything touches disk — they
 // never execute without the WriteHost the entry point supplies.
-// There are still no execution tools (Phase 3).
+// The execution tool (run_command, Phase 3) is dispatched to
+// commandOps.ts, which runs it through the museBridge.allowCommands
+// opt-out and the owner's command-approval mode (commandTools.ts /
+// commandUi.ts: a panel confirmation card, or immediate execution
+// for allowlisted commands in auto mode) before anything spawns —
+// it never executes without the CommandHost the entry point
+// supplies.
 //
 // All file access is confined to the open workspace folders via
 // pathGuard.
@@ -20,6 +26,12 @@ import * as vscode from 'vscode';
 import { isPathInside, resolveWorkspacePath, toWorkspaceRelative } from './pathGuard';
 import { dispatchWriteTool, isWriteTool, type WriteHost } from './writeOps';
 import { writeError, ERR_WRITES_DISABLED } from './writePlan';
+import {
+  dispatchCommandTool,
+  isCommandTool,
+  ERR_COMMANDS_DISABLED,
+  type CommandHost,
+} from './commandOps';
 
 export const TOOL_NAMES = ['list_files', 'read_file', 'get_open_editors', 'get_diagnostics', 'search_text'] as const;
 
@@ -218,12 +230,23 @@ async function searchText(args: Args): Promise<unknown> {
  * Write tools route to writeOps and require the entry point's
  * WriteHost; without one they fail closed with writes_disabled.
  */
-export async function dispatchTool(name: string, args: Args, writeHost?: WriteHost): Promise<unknown> {
+export async function dispatchTool(
+  name: string,
+  args: Args,
+  writeHost?: WriteHost,
+  commandHost?: CommandHost,
+): Promise<unknown> {
   if (isWriteTool(name)) {
     if (!writeHost) {
       throw writeError(ERR_WRITES_DISABLED, 'write support is not initialised in this extension host');
     }
     return dispatchWriteTool(writeHost, name, args);
+  }
+  if (isCommandTool(name)) {
+    if (!commandHost) {
+      throw writeError(ERR_COMMANDS_DISABLED, 'command support is not initialised in this extension host');
+    }
+    return dispatchCommandTool(name, args, commandHost);
   }
   switch (name) {
     case 'list_files':
