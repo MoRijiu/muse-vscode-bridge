@@ -44,9 +44,19 @@ test('decide on an unknown id returns false', () => {
 test('an undecided card flips to timeout after its window plus grace', async () => {
   const center = new CommandUiCenter();
   const decision = center.requestConfirmation(req, 10);
-  // The center resolves 'rejected' when it gives up waiting; the
-  // tool call itself has already failed with confirmation_timeout.
-  assert.equal(await decision, 'rejected');
+  // The center's expiry timer is unref'd by design (a card must not
+  // keep the host process alive), so this test holds a ref'd
+  // keep-alive while it waits out the window + grace — without it a
+  // fast runner can drain the event loop and cancel the test (the
+  // v0.7.0 CI failure).
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    // The center resolves 'rejected' when it gives up waiting; the
+    // tool call itself has already failed with confirmation_timeout.
+    assert.equal(await decision, 'rejected');
+  } finally {
+    clearInterval(keepAlive);
+  }
   assert.equal(center.listConfirmations()[0].state, 'timeout');
   const [view] = center.listConfirmations();
   assert.equal(center.decide(view.id, 'approved'), false, 'a late approval is inert');
