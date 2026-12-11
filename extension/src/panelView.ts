@@ -1299,6 +1299,9 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .confirm-outcome { font-size: 0.9em; color: var(--vscode-descriptionForeground); }
   .confirm-outcome.rejected, .confirm-outcome.timeout { color: var(--vscode-errorForeground); }
   .confirm-note { margin-top: 6px; color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+  /* Command confirmation cards reuse the confirm-card shell; the
+     command line itself sits in a monospace block, verbatim. */
+  .cmd-block { margin-top: 6px; font-family: var(--vscode-editor-font-family, monospace); font-size: 0.92em; background: var(--vscode-editor-background); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: break-word; }
   /* The diff viewer shared by confirmation cards and change-log
      entries: line numbers on both sides, green/red washes for
      additions/removals, context lines plain, long lines scroll
@@ -2206,6 +2209,89 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     return roots;
   }
 
+  // --- Command confirmation cards ------------------------------------
+  // Same lifecycle as the write cards (pending → one-line outcome),
+  // but the body is the exact command line in a monospace block plus
+  // its working directory and kill window — no diff. Decisions post
+  // back as 'commandDecision'.
+  const cmdConfirmRecs = new Map();
+
+  function createCmdConfirmRec(c) {
+    const root = el('div', 'confirm-card');
+    const head = el('div', 'confirm-head');
+    head.appendChild(el('span', 'confirm-title', '执行命令'));
+    const meta = '在 ' + (c.cwd ? c.cwd + '/' : '工作区根目录') +
+      ' 运行 · 最长 ' + Math.round((c.timeoutMs || 0) / 1000) + ' 秒';
+    head.appendChild(el('span', 'confirm-stats', meta));
+    root.appendChild(head);
+    const cmdEl = el('div', 'cmd-block', c.command || '');
+    root.appendChild(cmdEl);
+    const actions = el('div', 'confirm-actions');
+    const approveBtn = el('button', 'confirm-approve', '批准运行');
+    const rejectBtn = el('button', 'confirm-reject', '拒绝');
+    actions.appendChild(approveBtn);
+    actions.appendChild(rejectBtn);
+    root.appendChild(actions);
+    const outcomeEl = el('div', 'confirm-outcome');
+    outcomeEl.style.display = 'none';
+    root.appendChild(outcomeEl);
+    const rec = { root, cmdEl, actions, approveBtn, rejectBtn, outcomeEl, state: '', clicked: false };
+    approveBtn.addEventListener('click', () => {
+      if (rec.clicked) return;
+      rec.clicked = true;
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      vscode.postMessage({ type: 'commandDecision', id: c.id, decision: 'approved' });
+    });
+    rejectBtn.addEventListener('click', () => {
+      if (rec.clicked) return;
+      rec.clicked = true;
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      vscode.postMessage({ type: 'commandDecision', id: c.id, decision: 'rejected' });
+    });
+    return rec;
+  }
+
+  function updateCmdConfirmRec(rec, c) {
+    if (rec.state === c.state) return;
+    rec.state = c.state;
+    if (c.state === 'pending') return;
+    rec.root.classList.add('settled');
+    rec.cmdEl.style.display = 'none';
+    rec.actions.style.display = 'none';
+    const outcome =
+      c.state === 'approved' ? '已批准运行'
+      : c.state === 'rejected' ? '已拒绝 · 未运行'
+      : '已超时 · 未运行';
+    rec.outcomeEl.textContent = outcome;
+    rec.outcomeEl.className = 'confirm-outcome' +
+      (c.state === 'rejected' || c.state === 'timeout' ? ' ' + c.state : '');
+    rec.outcomeEl.style.display = '';
+  }
+
+  function updateCommandConfirmations(list) {
+    const seen = new Set();
+    const roots = [];
+    for (const c of list || []) {
+      seen.add(c.id);
+      let rec = cmdConfirmRecs.get(c.id);
+      if (!rec) {
+        rec = createCmdConfirmRec(c);
+        cmdConfirmRecs.set(c.id, rec);
+      }
+      updateCmdConfirmRec(rec, c);
+      roots.push(rec.root);
+    }
+    for (const [id, rec] of cmdConfirmRecs) {
+      if (!seen.has(id)) {
+        rec.root.remove();
+        cmdConfirmRecs.delete(id);
+      }
+    }
+    return roots;
+  }
+
   // --- Session change log ---------------------------------------------
   // One compact entry per applied write (either approval mode),
   // expandable into the same diff viewer for after-the-fact review.
@@ -2354,7 +2440,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
       // turns, in arrival order. Placement goes through
       // placeChildren: in the steady state the flow already sits in
       // exactly this order and no node is moved at all.
-      placeChildren(confirmBox, updateConfirmations(state.confirmations || []));
+      placeChildren(confirmBox, [
+        ...updateConfirmations(state.confirmations || []),
+        ...updateCommandConfirmations(state.commandConfirmations || []),
+      ]);
       placeChildren(changeBox, updateChanges(state.changes || []));
       placeChildren(stream, [...turnRoots, confirmBox, changeBox]);
     }

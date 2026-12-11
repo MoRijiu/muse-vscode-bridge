@@ -1061,6 +1061,15 @@ test('composerKeyAction implements Enter-send / Shift+Enter / Ctrl+Enter newline
   assert.equal(composerKeyAction({ key: 'Enter', isComposing: true }), 'none');
 });
 
+test('buildPanelHtml wires the command confirmation cards', () => {
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(html.includes('updateCommandConfirmations'), 'command cards are reconciled on state pushes');
+  assert.ok(html.includes('commandConfirmations'), 'the webview consumes the host command-card list');
+  assert.ok(html.includes('cmd-block'), 'the command line renders in its own monospace block');
+  assert.ok(html.includes("type: 'commandDecision'"), 'decisions post back as commandDecision');
+  assert.ok(html.includes('批准运行'), 'the approve button is labelled for commands');
+});
+
 test('buildPanelHtml has chat bubbles, receipts and the settings gear', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
   assert.ok(html.includes('user-bubble'), 'user bubble style');

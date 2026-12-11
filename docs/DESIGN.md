@@ -140,12 +140,25 @@ confirmation window is 300s; the relay's tool-call cap (330s) and
 bridge.py's default write-call timeout are sized around it so an
 approval can never land after the caller was told the call failed.
 
-Phase 3 (execution, allowlist + local confirmation):
+Phase 3 (execution, allowlist + local confirmation) — **shipped in
+extension v0.7.0**:
 
 | Tool | Description |
 | --- | --- |
-| `run_command` | Run a command in the integrated terminal, return output. |
-| `git_status` / `git_diff` | Read-only git state (may move to MVP if cheap). |
+| `run_command` | Run a shell command with its working directory confined to the workspace; return capped stdout/stderr, the exit code and a timeout flag. |
+
+As built: commands run in a background shell (not the integrated
+terminal — no terminal UI is hijacked and output is captured
+structurally). Gated by `museBridge.allowCommands` (opt-out, open by
+default). `museBridge.commandApproval`: `ask` (default) — every
+command is a panel confirmation card showing the exact command line,
+decided within 120s; `auto` — commands matching
+`museBridge.commandAllowlist` (case-insensitive prefix match on a
+word boundary) run immediately, everything else still asks. Kill
+window defaults to 120s, capped at 180s, so confirmation (≤120s) +
+execution (≤180s) stays inside the relay's 330s tool-call cap.
+`git_status` / `git_diff` were not needed as separate tools —
+`run_command` covers them under the same confirmation.
 
 ## 5. Security model
 

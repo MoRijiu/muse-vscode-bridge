@@ -249,6 +249,17 @@ class BridgeCliTest(unittest.TestCase):
         _, _, _, _, body = self.last_request()
         self.assertEqual(body["timeout_ms"], 5000)
 
+    def test_call_run_command_defaults_to_full_window(self):
+        # run_command waits on the panel confirmation (and then on
+        # the command itself), so it gets the same full-window
+        # default as the write tools.
+        r = self.run_cli("call", "dev_1", "run_command",
+                         '{"command": "npm test"}')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, _, _, _, body = self.last_request()
+        self.assertEqual(body["tool"], "run_command")
+        self.assertEqual(body["timeout_ms"], 330000)
+
     def test_call_with_args_and_timeout(self):
         r = self.run_cli("call", "dev_1", "read_file",
                          '{"path": "src/a.ts"}', "--timeout-ms", "5000")

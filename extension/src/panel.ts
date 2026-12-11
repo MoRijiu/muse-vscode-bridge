@@ -37,6 +37,7 @@ import { randomBytes } from 'node:crypto';
 import type { BridgeTask } from './relayClient';
 import type { WriteApprovalMode } from './writeOps';
 import type { WriteChangeView, WriteConfirmationView } from './writeUi';
+import type { CommandConfirmationView } from './commandUi';
 import {
   buildConversationMarkdown,
   buildPanelHtml,
@@ -82,6 +83,17 @@ export interface PanelWriteUiDeps {
   newConversation(): void;
 }
 
+/**
+ * The command-UI surface the panel renders and reports back:
+ * pending command confirmation cards (owned by the CommandUiCenter
+ * in extension.ts). Optional, like the write surface.
+ */
+export interface PanelCommandUiDeps {
+  listCommandConfirmations(): CommandConfirmationView[];
+  /** A 批准/拒绝 click on a command confirmation card. */
+  decideCommand(id: string, decision: 'approved' | 'rejected'): void;
+}
+
 export interface PanelDeps {
   getSnapshot(): PanelSnapshot;
   /** Same submission path as the museBridge.sendTask command. */
@@ -95,6 +107,8 @@ export interface PanelDeps {
   /** Write confirmations, change log, approval mode, conversation
    *  reset (see PanelWriteUiDeps). */
   writeUi?: PanelWriteUiDeps;
+  /** Command confirmation cards (see PanelCommandUiDeps). */
+  commandUi?: PanelCommandUiDeps;
 }
 
 export class PanelProvider implements vscode.WebviewViewProvider {
@@ -144,6 +158,8 @@ export class PanelProvider implements vscode.WebviewViewProvider {
           this.handlePreview(msg.seq ?? 0, String(msg.text ?? ''));
         } else if (msg.type === 'writeDecision') {
           this.handleWriteDecision(String(msg.id ?? ''), String(msg.decision ?? ''));
+        } else if (msg.type === 'commandDecision') {
+          this.handleCommandDecision(String(msg.id ?? ''), String(msg.decision ?? ''));
         } else if (msg.type === 'setWriteApproval') {
           this.handleSetWriteApproval(String(msg.mode ?? ''));
         } else if (msg.type === 'newConversation') {
@@ -274,6 +290,14 @@ export class PanelProvider implements vscode.WebviewViewProvider {
     void this.pushState();
   }
 
+  /** A 批准/拒绝 click on a command confirmation card: same shape
+   *  as the write decision, routed to the command-UI center. */
+  private handleCommandDecision(id: string, decision: string): void {
+    if (!id || (decision !== 'approved' && decision !== 'rejected')) return;
+    this.deps.commandUi?.decideCommand(id, decision);
+    void this.pushState();
+  }
+
   /** The composer's approval-mode selector changed: persist it as
    *  the museBridge.writeApproval setting (via the dep) and repaint
    *  so the selector shows the value now in effect. */
@@ -329,6 +353,9 @@ export class PanelProvider implements vscode.WebviewViewProvider {
       writeApproval: writeUi?.writeApproval() ?? 'ask',
       confirmations: writeUi?.listConfirmations() ?? [],
       changes: writeUi?.listChanges() ?? [],
+      // Command UI: pending/decided command confirmation cards
+      // (empty/absent when no command surface is wired).
+      commandConfirmations: this.deps.commandUi?.listCommandConfirmations() ?? [],
     });
     this.ensureTimer(pollIntervalMs(items));
   }

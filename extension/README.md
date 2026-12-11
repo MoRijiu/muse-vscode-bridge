@@ -91,8 +91,27 @@ refuse writes entirely, set `museBridge.allowWrites: false` — write
 calls then fail with `writes_disabled`. Writes are confined to the
 open workspace folders, are text-only, capped at 512 KB, never touch
 `.git`, and a file with unsaved editor changes is refused rather
-than overwritten. Terminal command execution does not exist yet; it
-is planned behind an allowlist plus local confirmation.
+than overwritten.
+
+One execution tool, **on by default**:
+
+| Tool | What it does |
+| --- | --- |
+| `run_command` | Run a shell command in the workspace and return its output and exit code |
+
+Commands are gated by `museBridge.allowCommands` and land the way
+your `museBridge.commandApproval` setting says (Settings only — no
+panel selector, and a bridge task can never change it). In **ask**
+mode (the default) every command first appears as a confirmation
+card in the panel showing the exact command line, its working
+directory and its time limit, and runs only when you click 批准运行
+there; no decision within two minutes, or a rejection, runs
+nothing. In **auto** mode, commands matching your
+`museBridge.commandAllowlist` (case-insensitive prefix match) run
+immediately and everything else still asks. Commands run in a
+background shell (not the integrated terminal), confined to a
+workspace working directory, with a default 120-second kill window
+(180 max); output comes back capped per stream.
 
 ## The panel
 
@@ -254,8 +273,24 @@ Muse Bridge 面板里出现一张带完整 diff 的确认卡片**——不是系
 这台设备彻底拒绝写入，把 `museBridge.allowWrites` 设为 `false`
 即可——写调用会以 `writes_disabled` 失败。写入只许落在已打开的
 工作区文件夹内、只许文本文件、上限 512 KB、永不碰 `.git`，且有
-未保存改动的文件会被拒绝而不是覆盖。执行终端命令目前不存在，
-规划中（白名单 + 本地确认）。
+未保存改动的文件会被拒绝而不是覆盖。
+
+一个执行工具，**默认开启**：
+
+| 工具 | 做什么 |
+| --- | --- |
+| `run_command` | 在工作区里运行一条 shell 命令，返回输出与退出码 |
+
+命令由 `museBridge.allowCommands` 把关，执行方式由你的
+`museBridge.commandApproval` 设置决定（只在设置里改——面板里
+没有选择器，桥上的任务也永远改不了它）。**先问**模式（默认）下
+每条命令先在面板里出现一张确认卡片，命令原文、工作目录、时限
+都写在上面，你点批准运行才执行；两分钟内没决定、或点了拒绝，
+就什么都不跑。**自动**模式下，与你的 `museBridge.commandAllowlist`
+（大小写不敏感的前缀匹配）命中的命令直接运行，其余命令仍旧先
+问。命令在后台 shell 里运行（不是集成终端），工作目录限定在
+工作区内，默认 120 秒超时强杀（最长 180 秒），输出按流封顶
+返回。
 
 ### 对话面板
 

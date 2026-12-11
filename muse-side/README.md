@@ -137,6 +137,32 @@ re-read the file and refine the context instead of guessing. Writes
 are confined to the workspace, text-only, ≤ 512 KB, and `.git` is
 refused (`path_refused` / `content_refused`).
 
+**Execution tool (extension ≥ 0.7.0, open by default):**
+`run_command` `{command, cwd?, timeout_ms?}` runs a shell command in
+the user's workspace and returns its capped stdout/stderr, exit code
+and a timeout flag.
+
+- Use it when the user asks you to run something (builds, tests, git,
+  a dev server check) — not as a substitute for the read tools:
+  reading a file is `read_file`, searching is `search_text`.
+- How a command lands is the owner's `museBridge.commandApproval`
+  setting, chosen in Settings — never by a task. In **ask** mode
+  (default) every command first appears as a confirmation card with
+  the exact command line inside the user's panel and runs only when
+  they click 批准运行 there. `user_rejected` and
+  `confirmation_timeout` (no decision within two minutes) mean
+  **nothing ran** — report that plainly and do not retry the same
+  command in a loop. In **auto** mode, commands matching the owner's
+  `museBridge.commandAllowlist` run immediately; anything else still
+  asks. bridge.py waits the full window for command calls.
+- The owner can turn commands off with the `museBridge.allowCommands`
+  setting (on by default). While it is off, every command call fails
+  with `commands_disabled` — the owner's setting talking, not a bug.
+- Commands run in a background shell with the working directory
+  confined to the workspace; the default kill window is 120s
+  (180s max). Long-running servers/watchers will be killed at the
+  window — start them detached or ask the user instead.
+
 ## Install
 
 Full step-by-step: [INSTALL.md](INSTALL.md). The short version:

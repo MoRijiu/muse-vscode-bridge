@@ -51,7 +51,11 @@ for every version are on the
    `museBridge.allowWrites` setting is the opt-out); you choose
    per-change approval in the panel (`ask`, the default) or
    immediate application with after-the-fact diff review (`auto`).
-5. ⏳ Terminal commands behind an allowlist and local confirmation.
+5. ✅ Terminal commands (`run_command`) behind a panel confirmation
+   card — or, in the owner's `auto` mode, an allowlist: allowlisted
+   commands run immediately, everything else still asks. Output and
+   exit code return to Muse; commands are confined to a workspace
+   working directory and a capped kill window.
 
 ## Security model (non-negotiable)
 
