@@ -8,6 +8,17 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.6.7
+
+- **Activity-bar icon**: the sidebar icon is now the same M logo
+  as the marketplace icon (the old literal-bridge drawing from the
+  MVP era is retired). It is drawn in `currentColor`, so it follows
+  the VS Code theme like other activity-bar icons.
+
+- **侧边栏图标**：活动栏图标换成与市场图标同款的 M logo（MVP 时期
+  那幅「桥」的线条画退役）。用 `currentColor` 绘制，跟随 VS Code
+  主题变色，和其他活动栏图标一致。
+
 ## 0.6.6
 
 - **Docker for the other two ends**: the relay ships a production
