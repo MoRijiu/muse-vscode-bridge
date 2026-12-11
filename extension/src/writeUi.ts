@@ -11,7 +11,7 @@
 //    the decision. If no decision arrives, the entry flips to
 //    'timeout' shortly AFTER writeOps' own confirmation race has
 //    settled (CONFIRM_TIMEOUT_MS + a small grace), so the card can
-//    collapse to its one-line outcome without ever racing the tool
+//    flip state without ever racing the tool
 //    call's confirmation_timeout error. A decision that arrives after
 //    the timeout is inert: decide() refuses non-pending entries, and
 //    even inside the grace window writeOps has already stopped
@@ -65,7 +65,8 @@ export interface WriteChangeView {
  *  (confirmation_timeout) strictly ahead of the card's flip. */
 export const CONFIRMATION_EXPIRY_GRACE_MS = 2_000;
 
-/** Resolved confirmation cards kept for their one-line outcomes. */
+/** Resolved confirmation records retained host-side (the panel
+ *  itself removes a card as soon as it is decided). */
 export const MAX_RESOLVED_CONFIRMATIONS = 20;
 
 /** Applied-write records kept in the session change log. */

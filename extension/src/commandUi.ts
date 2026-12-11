@@ -10,7 +10,7 @@
 // decision arrives, the entry flips to 'timeout' shortly AFTER
 // commandOps' own confirmation race has settled
 // (COMMAND_CONFIRM_TIMEOUT_MS + a small grace), so the card can
-// collapse to its one-line outcome without ever racing the tool
+// flip state without ever racing the tool
 // call's confirmation_timeout error. A late decision is inert:
 // decide() refuses non-pending entries, and commandOps has already
 // stopped waiting, so a late approval runs nothing.
@@ -38,7 +38,8 @@ export interface CommandConfirmationView {
  *  'pending' before it is marked timed out (mirrors writeUi). */
 export const COMMAND_CONFIRMATION_EXPIRY_GRACE_MS = 2_000;
 
-/** Resolved confirmation cards kept for their one-line outcomes. */
+/** Resolved confirmation records retained host-side (the panel
+ *  itself removes a card as soon as it is decided). */
 export const MAX_RESOLVED_COMMAND_CONFIRMATIONS = 20;
 
 interface PendingEntry {

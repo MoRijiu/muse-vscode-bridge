@@ -8,6 +8,18 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.7.1
+
+- **Confirmation cards no longer linger.** Once a write or command
+  confirmation card is decided (approved, rejected or timed out),
+  it is removed from the panel instead of collapsing to a one-line
+  outcome record. The applied-write change log is unchanged and
+  remains the after-the-fact review surface.
+
+- **确认卡片不再留痕**：写入与命令的确认卡片一旦被决定（批准、
+  拒绝或超时），直接从面板移除，不再收缩成一行结果留痕。已应用
+  写入的变更日志不变，仍是事后核对的入口。
+
 ## 0.7.0
 
 - **New tool: `run_command` (Phase 3)**. Muse can run a shell
