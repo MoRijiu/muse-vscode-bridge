@@ -1472,6 +1472,9 @@ test('v0.6.4: the composer footer is decluttered — one-line row, caption hint,
   const html = buildPanelHtml('NONCE123', "'self'");
   // The footer action row never wraps, so it stays one line tall.
   assert.match(html, /\.composer-row \{[^}]*flex-wrap: nowrap/, 'the action row is nowrap');
+  // v0.6.6: the send button is pinned to the far right of the row
+  // (owner: it looked wrong floating next to the mode selector).
+  assert.match(html, /\.send-btn \{[^}]*margin-left: auto/, 'the send button is right-aligned');
   // The key hint is a caption line of its own UNDER the composer
   // box (after the send button in document order), single-line CSS.
   const hintAt = html.indexOf('class="composer-hint"');

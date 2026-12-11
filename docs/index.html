@@ -70,6 +70,9 @@ th,td{border:1px solid var(--border);padding:9px 12px;text-align:left;vertical-a
 th{background:var(--bg-soft);white-space:nowrap}
 .note{background:var(--accent-soft);border-radius:12px;padding:13px 17px;margin:16px 0;font-size:14.5px}
 .note p{margin:0}
+pre{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:13px 16px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;
+  overflow-x:auto;margin:14px 0;white-space:pre}
 .diff-demo{background:var(--card);border:1px solid var(--border);border-radius:12px;
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;
   overflow-x:auto;margin:14px 0;line-height:1.55}
@@ -99,6 +102,8 @@ footer{border-top:1px solid var(--border);margin-top:52px;padding:26px 0 8px;col
       <a href="#usage" data-nav="usage">日常使用</a>
       <a href="#editing" data-nav="editing">改文件</a>
       <a href="#settings" data-nav="settings">设置</a>
+      <a href="#selfhost" data-nav="selfhost">部署中继</a>
+      <a href="#museside" data-nav="museside">Muse 侧</a>
       <a href="#faq" data-nav="faq">常见问题</a>
     </nav>
     <nav class="nav-links hidden" id="nav-en">
@@ -107,6 +112,8 @@ footer{border-top:1px solid var(--border);margin-top:52px;padding:26px 0 8px;col
       <a href="#usage" data-nav="usage">Everyday use</a>
       <a href="#editing" data-nav="editing">Editing</a>
       <a href="#settings" data-nav="settings">Settings</a>
+      <a href="#selfhost" data-nav="selfhost">Deploy the relay</a>
+      <a href="#museside" data-nav="museside">Muse side</a>
       <a href="#faq" data-nav="faq">FAQ</a>
     </nav>
     <div class="lang-toggle" role="group" aria-label="Language">
@@ -230,8 +237,45 @@ footer{border-top:1px solid var(--border);margin-top:52px;padding:26px 0 8px;col
   </section>
 
   <section id="zh-selfhost">
-    <h2>自建中继</h2>
-    <p>中继是一个小的 Node.js 服务，就在同一个仓库的 <code>relay/</code> 目录里，自托管完全可选：把它部署到你自己的服务器（建议套 HTTPS），再把插件的 <code>museBridge.relayUrl</code> 指过去即可。每个 Release 里的 <code>muse-bridge-relay-*.tar.gz</code> 就是可直接部署的整包。部署步骤、令牌与管理网页的说明见仓库的 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md">使用说明（docs/USAGE.md）</a>，架构与线协议分别见 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/DESIGN.md">DESIGN.md</a> 与 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/PROTOCOL.md">PROTOCOL.md</a>。</p>
+    <h2>部署中继（自建可选）</h2>
+    <p class="lead">不想用默认中继，就把中继部署到你自己的服务器。它是一个小的 Node.js 服务（在仓库的 <code>relay/</code> 目录里；每个 Release 里的 <code>muse-bridge-relay-*.tar.gz</code> 是可直接部署的整包）。两种跑法，任选其一：</p>
+    <h3>方式一：Docker（推荐）</h3>
+    <ol class="steps">
+      <li>把 <code>relay/</code> 目录放到服务器上，复制令牌模板并改成两个不同的随机长字符串：<pre>cp .env.example .env   # 填入 BRIDGE_ADMIN_TOKEN 与 BRIDGE_MUSE_TOKEN</pre></li>
+      <li>一条命令起服务（数据库在 Docker 卷里，重建容器不丢设备与任务）：<pre>docker compose up -d --build</pre></li>
+      <li>给它套一层 HTTPS 反向代理（Caddy、Nginx 等），把域名指到本机 <code>8787</code> 端口——插件和 Muse 都从公网连它，明文 HTTP 不要对外。</li>
+      <li>打开 <code>https://你的中继域名/admin</code>，用管理员令牌登录，确认管理网页能打开。</li>
+      <li>在插件设置里把 <code>museBridge.relayUrl</code> 改成你的中继地址，设备重新点 Connect 即可。</li>
+    </ol>
+    <h3>方式二：直接跑 Node</h3>
+    <p>需要 Node.js ≥ 23.4（建议 24 LTS，数据库用的是内置 <code>node:sqlite</code>）：</p>
+    <pre>cd relay
+npm install
+BRIDGE_ADMIN_TOKEN=你的管理员令牌 \
+BRIDGE_MUSE_TOKEN=你的Muse侧令牌 \
+BRIDGE_DB_FILE=/var/lib/muse-vscode-bridge/relay.db \
+PORT=8787 npm start</pre>
+    <p>再用 systemd 之类托管进程、同样套 HTTPS。两个令牌必须不同（管理员与 Muse 是两个权限域），只从环境变量读、不要写进任何仓库。更完整的说明见仓库的 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md">使用说明（docs/USAGE.md）</a>，架构与线协议分别见 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/DESIGN.md">DESIGN.md</a> 与 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/PROTOCOL.md">PROTOCOL.md</a>。</p>
+  </section>
+
+  <section id="zh-museside">
+    <h2>Muse 侧安装</h2>
+    <p class="lead">第三件套跑在 Muse 自己的机器上：一个命令行小工具 <code>bridge.py</code>，加上一个定时看收件箱、唤醒 Muse 的巡检 hook。它由 Muse 本人在部署时装好（你通常不用管），这里写给想自己核对或手动部署的人。</p>
+    <h3>手动安装</h3>
+    <ol class="steps">
+      <li>把仓库 <code>muse-side/</code> 里的 <code>bin/bridge.py</code> 放到 Muse 机器上的固定路径并加可执行权限。</li>
+      <li>给它一份环境配置：<code>BRIDGE_RELAY_URL</code>（中继地址）与 <code>BRIDGE_MUSE_TOKEN</code>（Muse 侧令牌，只存保险箱或受保护的配置文件，永不进聊天与仓库）。</li>
+      <li>冒烟测试：<pre>bridge.py devices   # 能列出设备就说明通了</pre></li>
+      <li>挂上巡检 hook（仓库 <code>muse-side/hook/</code> 里有脚本）：它定时查任务收件箱，有新任务才唤醒 Muse，没有就安静。</li>
+    </ol>
+    <h3>Docker 方式</h3>
+    <p><code>muse-side/</code> 也带了 Dockerfile，把命令行工具打成镜像，配置全走环境变量：</p>
+    <pre>docker build -t muse-bridge-muse-side muse-side/
+docker run --rm \
+  -e BRIDGE_RELAY_URL=https://你的中继域名 \
+  -e BRIDGE_MUSE_TOKEN=你的Muse侧令牌 \
+  muse-bridge-muse-side devices</pre>
+    <div class="note"><p>说句实话：容器只包住命令行工具本身；定时唤醒 Muse 的巡检 hook 仍然长在 Muse 的宿主机上——可以让 hook 去调容器，也可以 hook 用裸脚本、容器只跑临时命令。完整的安装契约见仓库的 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/muse-side/INSTALL.md">muse-side/INSTALL.md</a>。</p></div>
   </section>
 
   <section id="zh-faq">
@@ -388,8 +432,45 @@ footer{border-top:1px solid var(--border);margin-top:52px;padding:26px 0 8px;col
   </section>
 
   <section id="en-selfhost">
-    <h2>Self-hosting the relay</h2>
-    <p>The relay is a small Node.js service in the same repository (<code>relay/</code>), and self-hosting is entirely optional: deploy it on a server you control (HTTPS recommended), then point the extension's <code>museBridge.relayUrl</code> at it. The <code>muse-bridge-relay-*.tar.gz</code> attached to every Release is the deployable bundle. Deployment steps, tokens and the admin console are covered in the repo's <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md">usage guide (docs/USAGE.md)</a>; architecture and the wire protocol live in <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/DESIGN.md">DESIGN.md</a> and <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/PROTOCOL.md">PROTOCOL.md</a>.</p>
+    <h2>Deploying the relay (optional)</h2>
+    <p class="lead">Prefer your own infrastructure? Deploy the relay on a server you control. It is a small Node.js service (the repo's <code>relay/</code> directory; the <code>muse-bridge-relay-*.tar.gz</code> on every Release is the deployable bundle). Two ways to run it — pick one:</p>
+    <h3>Option A: Docker (recommended)</h3>
+    <ol class="steps">
+      <li>Put the <code>relay/</code> directory on your server, copy the token template and set two different long random strings:<pre>cp .env.example .env   # fill in BRIDGE_ADMIN_TOKEN and BRIDGE_MUSE_TOKEN</pre></li>
+      <li>Start it with one command (the database lives on a Docker volume, so devices and tasks survive rebuilds):<pre>docker compose up -d --build</pre></li>
+      <li>Put an HTTPS reverse proxy (Caddy, Nginx, …) in front and point your domain at local port <code>8787</code> — the extension and Muse reach the relay over the public internet, so never expose plain HTTP.</li>
+      <li>Open <code>https://your-relay-host/admin</code> and sign in with the admin token to confirm the console works.</li>
+      <li>Set the extension's <code>museBridge.relayUrl</code> to your relay address and click Connect again.</li>
+    </ol>
+    <h3>Option B: plain Node</h3>
+    <p>Requires Node.js ≥ 23.4 (24 LTS recommended — the store uses the built-in <code>node:sqlite</code>):</p>
+    <pre>cd relay
+npm install
+BRIDGE_ADMIN_TOKEN=your-admin-token \
+BRIDGE_MUSE_TOKEN=your-muse-token \
+BRIDGE_DB_FILE=/var/lib/muse-vscode-bridge/relay.db \
+PORT=8787 npm start</pre>
+    <p>Then supervise the process (systemd, …) and add HTTPS the same way. The two tokens must differ (admin and Muse are separate scopes), are read from the environment only, and must never be committed anywhere. The full walkthrough is the repo's <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md">usage guide (docs/USAGE.md)</a>; architecture and the wire protocol live in <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/DESIGN.md">DESIGN.md</a> and <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/PROTOCOL.md">PROTOCOL.md</a>.</p>
+  </section>
+
+  <section id="en-museside">
+    <h2>Installing the Muse side</h2>
+    <p class="lead">The third part runs on Muse's own machine: a small CLI, <code>bridge.py</code>, plus a polling hook that watches the task inbox and wakes Muse up. Muse normally installs this during setup (you never have to), but here it is for anyone verifying or deploying it by hand.</p>
+    <h3>Manual install</h3>
+    <ol class="steps">
+      <li>Place <code>bin/bridge.py</code> from the repo's <code>muse-side/</code> at a stable path on Muse's machine and make it executable.</li>
+      <li>Give it its environment: <code>BRIDGE_RELAY_URL</code> (the relay address) and <code>BRIDGE_MUSE_TOKEN</code> (the Muse-side token — kept in a vault or a protected config file, never in chat or in the repo).</li>
+      <li>Smoke test:<pre>bridge.py devices   # listing devices means you are connected</pre></li>
+      <li>Register the polling hook (script in the repo's <code>muse-side/hook/</code>): it checks the inbox on an interval and wakes Muse only when a task is waiting.</li>
+    </ol>
+    <h3>Docker option</h3>
+    <p><code>muse-side/</code> also ships a Dockerfile that packages the CLI, configured purely through the environment:</p>
+    <pre>docker build -t muse-bridge-muse-side muse-side/
+docker run --rm \
+  -e BRIDGE_RELAY_URL=https://your-relay-host \
+  -e BRIDGE_MUSE_TOKEN=your-muse-token \
+  muse-bridge-muse-side devices</pre>
+    <div class="note"><p>Honestly scoped: the container covers the CLI only. The wake-up hook still lives on Muse's host — it can call the container, or run the bare script while Docker handles ad-hoc commands. The full install contract is the repo's <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/muse-side/INSTALL.md">muse-side/INSTALL.md</a>.</p></div>
   </section>
 
   <section id="en-faq">

@@ -1302,7 +1302,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .change-stats .plus { color: var(--vscode-testing-iconPassed, #3fb27f); }
   .change-stats .minus { color: var(--vscode-errorForeground); }
   .change-toggle { flex: none; color: var(--vscode-descriptionForeground); font-size: 0.85em; }
-  .send-btn { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; width: 26px; height: 26px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; flex: none; }
+  /* margin-left:auto pins the send button to the row's far right
+     (v0.6.6): chip and mode selector stay left, send sits right —
+     the conventional chat-composer layout the owner asked for. */
+  .send-btn { margin-left: auto; background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; width: 26px; height: 26px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; flex: none; }
   .send-btn:hover { background: var(--vscode-button-hoverBackground); }
   .send-btn:disabled { background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2)); color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground)); cursor: default; pointer-events: none; }
   .send-btn svg { width: 14px; height: 14px; }
