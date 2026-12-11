@@ -87,6 +87,25 @@ test('prepareTaskItems caps the list and truncates long instructions', () => {
   assert.equal(prepareTaskItems(many, 3).length, 3);
 });
 
+test('prepareTaskItems carries seen_at into the item (receipt + assistant time)', () => {
+  const [seen] = prepareTaskItems([
+    {
+      id: 's1', instruction: 'work', status: 'queued',
+      created_at: '2026-12-10T01:00:00Z', seen_at: '2026-12-10T01:00:03Z', result: null,
+    },
+  ]);
+  assert.equal(seen.seenAt, '2026-12-10T01:00:03Z');
+  assert.deepEqual(seen.receipt, { label: '已读 · 处理中', checks: 2, tone: 'active' });
+  assert.notEqual(seen.assistantTimeText, '', 'the read time shows while queued-but-seen');
+
+  const [unseen] = prepareTaskItems([
+    { id: 's2', instruction: 'work', status: 'queued', created_at: '2026-12-10T01:00:00Z', result: null },
+  ]);
+  assert.equal(unseen.seenAt, '');
+  assert.deepEqual(unseen.receipt, { label: '已发送', checks: 1, tone: 'muted' });
+  assert.equal(unseen.assistantTimeText, '');
+});
+
 test('prepareTaskItems streams progress while claimed, summary when done', () => {
   const [claimed] = prepareTaskItems([
     { id: 'c1', instruction: 'work', status: 'claimed', created_at: '2026-12-10T01:00:00Z', progress: 'step one\nstep two', result: null },
@@ -911,10 +930,17 @@ test('parseMarkdownLite tolerates empty input and unclosed fences', () => {
   assert.deepEqual(blocks, [{ kind: 'code', text: 'code without end' }]);
 });
 
-test('pollIntervalMs is fast only while a task is claimed', () => {
+test('pollIntervalMs is fast while a task is queued or claimed', () => {
   assert.equal(pollIntervalMs([]), POLL_SLOW_MS);
-  assert.equal(pollIntervalMs([{ status: 'done' }, { status: 'queued' }]), POLL_SLOW_MS);
+  assert.equal(pollIntervalMs([{ status: 'done' }, { status: 'queued' }]), POLL_FAST_MS);
   assert.equal(pollIntervalMs([{ status: 'done' }, { status: 'claimed' }]), POLL_FAST_MS);
+  assert.equal(pollIntervalMs([{ status: 'done' }, { status: 'failed' }]), POLL_SLOW_MS);
+  assert.equal(hasInProgressTask([{ status: 'queued' }]), false);
+  assert.equal(
+    hasInProgressTask([{ status: 'queued', seenAt: '2026-01-01T00:00:30.000Z' }]),
+    true,
+    'a seen queued task already counts as in progress',
+  );
   assert.equal(hasInProgressTask([{ status: 'claimed' }]), true);
   assert.equal(hasInProgressTask([{ status: 'failed' }]), false);
 });
@@ -992,6 +1018,11 @@ test('resolveRelayUrl keeps custom values and normalises them', () => {
 
 test('receiptForStatus maps task statuses to chat read receipts', () => {
   assert.deepEqual(receiptForStatus('queued'), { label: '已发送', checks: 1, tone: 'muted' });
+  assert.deepEqual(
+    receiptForStatus('queued', '2026-01-01T00:00:30.000Z'),
+    { label: '已读 · 处理中', checks: 2, tone: 'active' },
+    'a seen queued task already reads as in-progress',
+  );
   assert.deepEqual(receiptForStatus('claimed'), { label: '已读 · 处理中', checks: 2, tone: 'active' });
   assert.deepEqual(receiptForStatus('done'), { label: '已完成', checks: 2, tone: 'done' });
   assert.deepEqual(receiptForStatus('failed'), { label: '失败', checks: 0, tone: 'failed' });

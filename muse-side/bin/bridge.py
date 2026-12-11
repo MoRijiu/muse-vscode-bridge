@@ -17,6 +17,7 @@ Subcommands:
   devices                                   GET  /v1/devices
   inbox                                     GET  /v1/inbox
   claim  <task_id>                          POST /v1/tasks/:id/claim
+  seen   <task_id>                          POST /v1/tasks/:id/seen
   progress <task_id> <text>                 POST /v1/tasks/:id/progress
   progress <task_id> --file <path>          same, text read from a file
   progress <task_id> -                      same, text read from stdin
@@ -217,7 +218,7 @@ def parse_call_args(argv):
 
 def main(argv):
     if not argv:
-        fail("usage: bridge.py <devices|inbox|claim|progress|result|call|task> ...", code=2)
+        fail("usage: bridge.py <devices|inbox|claim|seen|progress|result|call|task> ...", code=2)
     cmd, rest = argv[0], argv[1:]
 
     if cmd == "devices" and not rest:
@@ -229,6 +230,10 @@ def main(argv):
     if cmd == "claim" and len(rest) == 1:
         task_id = urllib.parse.quote(rest[0], safe="")
         return emit(request("POST", f"/v1/tasks/{task_id}/claim"))
+
+    if cmd == "seen" and len(rest) == 1:
+        task_id = urllib.parse.quote(rest[0], safe="")
+        return emit(request("POST", f"/v1/tasks/{task_id}/seen"))
 
     if cmd == "progress" and len(rest) in (2, 3):
         task_id = rest[0]

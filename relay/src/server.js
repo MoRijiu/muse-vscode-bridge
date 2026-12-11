@@ -384,6 +384,7 @@ export function createRelay(config = {}) {
         status: 'queued',
         created_at: now,
         claimed_at: null,
+        seen_at: null,
         progress: '',
         progress_chunks: [],
         result: null,
@@ -443,6 +444,27 @@ export function createRelay(config = {}) {
       task.claimed_at = new Date().toISOString();
       task.updated_at = task.claimed_at;
       store.updateTask(task);
+      return sendJson(res, 200, task);
+    }
+
+    // Seen acknowledgement: the Muse-side watcher marks a queued
+    // task the moment it spots it in the inbox — long before the
+    // woken agent boots and claims it — so the extension can light
+    // its "working" indicator within one poll cycle instead of
+    // after the agent's cold start. Idempotent and deliberately
+    // forgiving: a task that already moved on (claimed/done) is
+    // returned unchanged rather than treated as an error, because
+    // the watcher's ack races the agent's claim by design.
+    const seenMatch = path.match(/^\/v1\/tasks\/([^/]+)\/seen$/);
+    if (method === 'POST' && seenMatch) {
+      if (!authMuse(req)) return sendJson(res, 403, { error: 'forbidden' });
+      const task = store.getTask(decodeURIComponent(seenMatch[1]));
+      if (!task) return sendJson(res, 404, { error: 'not_found' });
+      if (task.status === 'queued' && !task.seen_at) {
+        task.seen_at = new Date().toISOString();
+        task.updated_at = task.seen_at;
+        store.updateTask(task);
+      }
       return sendJson(res, 200, task);
     }
 

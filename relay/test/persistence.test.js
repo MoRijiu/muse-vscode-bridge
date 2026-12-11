@@ -218,6 +218,7 @@ test('databases from before chunk tracking fall back to one chunk per task', asy
   const fetched = await api(base, 'GET', '/v1/tasks/task_old', { token: MUSE });
   assert.equal(fetched.status, 200);
   assert.equal(fetched.data.progress, 'old body');
+  assert.equal(fetched.data.seen_at, null, 'pre-seen databases migrate: seen_at reads as null');
   assert.deepEqual(
     fetched.data.progress_chunks,
     ['old body'],

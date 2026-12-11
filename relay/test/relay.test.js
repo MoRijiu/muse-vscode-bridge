@@ -228,6 +228,46 @@ test('admin task listing: admin only, newest first, limit honoured', async () =>
 
 });
 
+test('task seen ack: watcher stamps seen_at while queued, idempotent, scoped', async () => {
+  const created = await api('POST', '/v1/tasks', {
+    token: deviceKey,
+    body: { instruction: 'seen ack probe' },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.seen_at, null);
+  const taskId = created.data.id;
+
+  // Device scope cannot ack; only the Muse token may.
+  const wrongScope = await api('POST', `/v1/tasks/${taskId}/seen`, { token: deviceKey });
+  assert.equal(wrongScope.status, 403);
+
+  const missing = await api('POST', '/v1/tasks/task_nope/seen', { token: MUSE });
+  assert.equal(missing.status, 404);
+
+  const seen = await api('POST', `/v1/tasks/${taskId}/seen`, { token: MUSE });
+  assert.equal(seen.status, 200);
+  assert.equal(seen.data.status, 'queued');
+  assert.ok(seen.data.seen_at, 'seen_at is stamped');
+
+  // Idempotent: a second ack keeps the first stamp.
+  const seenAgain = await api('POST', `/v1/tasks/${taskId}/seen`, { token: MUSE });
+  assert.equal(seenAgain.status, 200);
+  assert.equal(seenAgain.data.seen_at, seen.data.seen_at);
+
+  // The device view exposes seen_at (the panel lights its working
+  // indicator from it), and the task stays claimable.
+  const fetched = await api('GET', `/v1/tasks/${taskId}`, { token: deviceKey });
+  assert.equal(fetched.data.seen_at, seen.data.seen_at);
+  const claim = await api('POST', `/v1/tasks/${taskId}/claim`, { token: MUSE });
+  assert.equal(claim.status, 200);
+
+  // Acks after claim are a forgiving no-op, not an error: the
+  // watcher's ack races the agent's claim by design.
+  const seenLate = await api('POST', `/v1/tasks/${taskId}/seen`, { token: MUSE });
+  assert.equal(seenLate.status, 200);
+  assert.equal(seenLate.data.status, 'claimed');
+});
+
 test('task progress: chunked appends stream while claimed, guarded otherwise', async () => {
   const created = await api('POST', '/v1/tasks', {
     token: deviceKey,
