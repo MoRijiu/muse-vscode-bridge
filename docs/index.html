@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muse Bridge for VS Code — 使用教程 / User Guide</title>
+<meta name="description" content="在 VS Code 里直接和你的 Muse 个人助理对话：读工作区、搜代码、按你说的改文件。安装、配对、日常使用与安全模型一页讲清。">
+<style>
+:root{
+  --bg:#ffffff; --bg-soft:#f5f7fa; --card:#ffffff; --border:#dfe4ec;
+  --text:#17202e; --muted:#5b6b82; --accent:#0064e0; --accent-soft:#e8f1fe;
+  --green:#1a7f37; --green-bg:#e6f4ea; --red:#cf222e; --red-bg:#fdeeee;
+  --code-bg:#eef1f6; --shadow:0 6px 24px rgba(23,32,46,.08);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0d1117; --bg-soft:#11161f; --card:#151b26; --border:#263042;
+    --text:#e6edf6; --muted:#93a4bb; --accent:#4d9fff; --accent-soft:#12283f;
+    --green:#3fb950; --green-bg:#12291a; --red:#f47067; --red-bg:#33161a;
+    --code-bg:#1b2331; --shadow:0 6px 24px rgba(0,0,0,.4);
+  }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",Roboto,Helvetica,Arial,sans-serif;
+  line-height:1.7;font-size:16px}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--code-bg);padding:.12em .38em;border-radius:5px;font-size:.88em;white-space:nowrap}
+header{position:sticky;top:0;z-index:50;background:var(--bg);
+  border-bottom:1px solid var(--border);backdrop-filter:saturate(1.2)}
+.nav{max-width:920px;margin:0 auto;padding:10px 20px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;color:var(--text)}
+.brand:hover{text-decoration:none}
+.nav-links{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;margin-left:auto}
+.nav-links a{color:var(--muted)}
+.nav-links a:hover{color:var(--accent);text-decoration:none}
+.lang-toggle{display:flex;border:1px solid var(--border);border-radius:999px;overflow:hidden}
+.lang-toggle button{border:0;background:transparent;color:var(--muted);padding:4px 13px;
+  font-size:13px;cursor:pointer;font-family:inherit}
+.lang-toggle button.active{background:var(--accent);color:#fff}
+main{max-width:920px;margin:0 auto;padding:0 20px 70px}
+.hero{text-align:center;padding:64px 10px 44px}
+.hero .mark{margin-bottom:18px}
+.hero h1{font-size:38px;line-height:1.25;margin:0 0 14px;letter-spacing:-.01em}
+.hero p.pitch{font-size:18px;color:var(--muted);max-width:640px;margin:0 auto 28px}
+.btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-block;padding:11px 22px;border-radius:10px;font-weight:600;font-size:15px;border:1px solid var(--border)}
+.btn:hover{text-decoration:none;box-shadow:var(--shadow)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.ghost{background:var(--card);color:var(--text)}
+section{padding:38px 0 6px;scroll-margin-top:76px}
+section h2{font-size:25px;margin:0 0 8px;line-height:1.35}
+section .lead{color:var(--muted);margin:0 0 18px}
+h3{font-size:17px;margin:24px 0 8px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:18px 0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px 18px 14px}
+.card h3{margin:0 0 6px;font-size:16px}
+.card p{margin:0;color:var(--muted);font-size:14.5px}
+ol.steps{list-style:none;counter-reset:step;padding:0;margin:16px 0}
+ol.steps>li{counter-increment:step;position:relative;padding:0 0 16px 46px}
+ol.steps>li::before{content:counter(step);position:absolute;left:0;top:1px;width:30px;height:30px;
+  border-radius:50%;background:var(--accent-soft);color:var(--accent);font-weight:700;
+  display:flex;align-items:center;justify-content:center;font-size:15px}
+ol.steps>li:last-child{padding-bottom:2px}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14.5px;display:block;overflow-x:auto}
+th,td{border:1px solid var(--border);padding:9px 12px;text-align:left;vertical-align:top}
+th{background:var(--bg-soft);white-space:nowrap}
+.note{background:var(--accent-soft);border-radius:12px;padding:13px 17px;margin:16px 0;font-size:14.5px}
+.note p{margin:0}
+.diff-demo{background:var(--card);border:1px solid var(--border);border-radius:12px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;
+  overflow-x:auto;margin:14px 0;line-height:1.55}
+.diff-demo .row{padding:2px 14px;white-space:pre}
+.diff-demo .add{background:var(--green-bg);color:var(--green)}
+.diff-demo .del{background:var(--red-bg);color:var(--red)}
+.diff-demo .ctx{color:var(--muted)}
+details{border:1px solid var(--border);border-radius:12px;padding:12px 17px;margin:10px 0;background:var(--card)}
+details summary{cursor:pointer;font-weight:600}
+details p{margin:8px 0 2px;color:var(--muted);font-size:14.5px}
+ul.tight{margin:8px 0;padding-left:22px}
+ul.tight li{margin:5px 0}
+footer{border-top:1px solid var(--border);margin-top:52px;padding:26px 0 8px;color:var(--muted);font-size:13.5px;text-align:center}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<header>
+  <div class="nav">
+    <a class="brand" href="#top" data-nav="top">
+      <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="none" stroke="#0064e0" stroke-width="2.4"/><path d="M7 22.5c2.8-6.8 4.6-12.6 5.6-12.4 1 .2 1.2 6.4 2.3 9.9 1-3.2 2.4-9.5 3.9-9.7 1.6-.2 2.4 6.4 5.2 12.4" fill="none" stroke="#0064e0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Muse Bridge
+    </a>
+    <nav class="nav-links" id="nav-zh">
+      <a href="#install" data-nav="install">安装</a>
+      <a href="#pairing" data-nav="pairing">连接配对</a>
+      <a href="#usage" data-nav="usage">日常使用</a>
+      <a href="#editing" data-nav="editing">改文件</a>
+      <a href="#settings" data-nav="settings">设置</a>
+      <a href="#faq" data-nav="faq">常见问题</a>
+    </nav>
+    <nav class="nav-links hidden" id="nav-en">
+      <a href="#install" data-nav="install">Install</a>
+      <a href="#pairing" data-nav="pairing">Pairing</a>
+      <a href="#usage" data-nav="usage">Everyday use</a>
+      <a href="#editing" data-nav="editing">Editing</a>
+      <a href="#settings" data-nav="settings">Settings</a>
+      <a href="#faq" data-nav="faq">FAQ</a>
+    </nav>
+    <div class="lang-toggle" role="group" aria-label="Language">
+      <button type="button" id="btn-zh" onclick="setLang('zh')">中文</button>
+      <button type="button" id="btn-en" onclick="setLang('en')">EN</button>
+    </div>
+  </div>
+</header>
+<main id="top">
+
+<!-- ================= 简体中文 ================= -->
+<div id="lang-zh">
+  <div class="hero">
+    <div class="mark">
+      <svg width="72" height="72" viewBox="0 0 32 32" aria-hidden="true"><rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="none" stroke="#0064e0" stroke-width="2"/><path d="M7 22.5c2.8-6.8 4.6-12.6 5.6-12.4 1 .2 1.2 6.4 2.3 9.9 1-3.2 2.4-9.5 3.9-9.7 1.6-.2 2.4 6.4 5.2 12.4" fill="none" stroke="#0064e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <h1>Muse Bridge for VS Code</h1>
+    <p class="pitch">在 VS Code 里直接和你的 Muse 个人助理对话：它读你的工作区、搜代码、按你说的改文件；落盘节奏由你掌控，对话连续不断，全程只经过你掌控的中继。</p>
+    <div class="btns">
+      <a class="btn primary" href="https://marketplace.visualstudio.com/items?itemName=morijiu.muse-vscode-bridge">从应用市场安装</a>
+      <a class="btn ghost" href="https://github.com/MoRijiu/muse-vscode-bridge">GitHub 仓库</a>
+    </div>
+  </div>
+
+  <section id="zh-what">
+    <h2>它是什么</h2>
+    <p class="lead">Muse 住在云端，碰不到你电脑上正打开的代码。这个桥用三件套把两边连起来：</p>
+    <div class="cards">
+      <div class="card">
+        <h3>🧩 VS Code 插件</h3>
+        <p>跑在你的电脑里：提供对话面板，并回答 Muse 对当前工作区的读、搜与写文件调用。</p>
+      </div>
+      <div class="card">
+        <h3>🌉 中继（Relay）</h3>
+        <p>跑在你可控的服务器上：只做设备登记、任务收件箱和消息转发，代码只过路、不落盘。</p>
+      </div>
+      <div class="card">
+        <h3>🤖 Muse 侧</h3>
+        <p>跑在你的 Muse 那边：一个小 hook 轮询任务收件箱，有任务才唤醒 Muse 来干活。</p>
+      </div>
+    </div>
+    <div class="note"><p>你的机器上不开任何监听端口：插件只通过 WebSocket 主动向外连接，不需要公网 IP。</p></div>
+  </section>
+
+  <section id="zh-install">
+    <h2>安装</h2>
+    <p class="lead">要求：VS Code <code>^1.95</code>，并且中继另一头有一位已接好的 Muse 个人助理。</p>
+    <h3>方式一：应用市场（推荐）</h3>
+    <ol class="steps">
+      <li>打开 VS Code 的扩展视图，搜索 <strong>“Muse Bridge for VS Code”</strong>，确认发布者是 <code>morijiu</code>。</li>
+      <li>点击 <strong>Install</strong>，装好后左侧活动栏会出现 Muse Bridge 图标。</li>
+    </ol>
+    <h3>方式二：VSIX 手动安装</h3>
+    <ol class="steps">
+      <li>去 <a href="https://github.com/MoRijiu/muse-vscode-bridge/releases">GitHub Releases 页</a>下载最新版的 <code>muse-vscode-bridge-&lt;版本&gt;.vsix</code>。</li>
+      <li>在 VS Code 里运行命令 <strong>Extensions: Install from VSIX…</strong>，选中刚下载的文件。</li>
+    </ol>
+    <div class="note"><p>每个 Release 附三件套：<code>.vsix</code> 是插件本体；<code>muse-bridge-relay-*.tar.gz</code> 是中继服务整包（自建中继时用）；<code>muse-bridge-muse-side-*.tar.gz</code> 是 Muse 侧脚本整包（给你的 Muse 用）。只装插件的话，下第一个就够了。</p></div>
+  </section>
+
+  <section id="zh-pairing">
+    <h2>连接与配对</h2>
+    <p class="lead">没有要填的设备码。第一次连接时，插件在你本机自己生成设备身份：</p>
+    <ol class="steps">
+      <li>打开 Muse Bridge 面板，点 <strong>Connect</strong>（或运行命令 <strong>Muse Bridge: Connect / Reconnect</strong>）。插件当场生成设备编号和设备密钥：密钥只存进 VS Code 的 SecretStorage，注册时发给中继的只有密钥的 SHA-256 哈希。</li>
+      <li>新设备初始是 <strong>待批准（pending）、零能力</strong>：面板会只读显示这台设备的编号和“等待批准”状态。</li>
+      <li>中继的所有者打开<strong>中继管理网页</strong>（中继地址 + <code>/admin</code>），在设备列表里点 <strong>Approve</strong> 批准这台设备——也可以让他的 Muse 代为批准。</li>
+      <li>批准后插件自动连上，面板显示已连接，就可以发任务了。</li>
+    </ol>
+    <div class="note"><p>一台设备一把钥匙；任何设备都能随时在中继侧吊销，吊销后密钥立即失效。换电脑时在新机器上重复上面四步即可，会多出一台新设备。</p></div>
+  </section>
+
+  <section id="zh-usage">
+    <h2>日常使用</h2>
+    <ul class="tight">
+      <li><strong>发任务</strong>：在面板输入框里写下要做的事，<strong>Enter</strong> 发送、<strong>Shift+Enter</strong> 换行。输入框上方的上下文 chip 会显示当前活动文件——你的指令会带上它（和选区）作为上下文发给 Muse。</li>
+      <li><strong>看回复</strong>：答案一段段流式到达，<strong>一次投递一张卡片</strong>；同一段内部的段落同在一张卡里，最终结果单独成卡。你发的消息下方有回执：已发送 → 已读 · 处理中 → 已完成。</li>
+      <li><strong>连续对话</strong>：对话是连续的——后续消息会自动带上前面的轮次（最近 10 轮），“这个文件”“刚才那个”这类指代能接得上。</li>
+      <li><strong>新对话</strong>：换话题时点面板顶部的<strong>新对话</strong>按钮，下一条消息从全新上下文开始；老记录还留在中继里，不会删。</li>
+      <li><strong>顺手的小设计</strong>：输入框可以拖高，打字时上方有实时 Markdown 预览；代码块带复制 / 自动换行按钮，表格太宽可以横滑。</li>
+    </ul>
+  </section>
+
+  <section id="zh-editing">
+    <h2>改文件</h2>
+    <p class="lead">Muse 手里有两类工具：<strong>读工具</strong>（列文件、读文件、看打开的编辑器、查诊断、搜文本）随时可用；<strong>写工具</strong>（新建/覆写、精确替换、删除）默认开启，怎么落盘由你在输入框那一行选的模式决定：</p>
+    <div class="cards">
+      <div class="card">
+        <h3>✅ 批准写入（默认）</h3>
+        <p>每一处改动先在面板里出现一张<strong>确认卡片</strong>：带行号的 diff（新增绿、删除红），你点<strong>批准</strong>才落盘，点<strong>拒绝</strong>就什么都不写。不是系统弹窗，不打断你手头的事。五分钟没决定也视为不写；没有“本会话全部同意”。</p>
+      </div>
+      <div class="card">
+        <h3>⚡ 自动写入</h3>
+        <p>改动立即落盘，不再逐次确认。每轮改完会留一个<strong>变更</strong>入口，点开就是同一个 diff 查看器，可以逐个文件翻看改了哪几行——改前改后的内容只存在你本地内存里供查看，不落盘、不外传。</p>
+      </div>
+    </div>
+    <div class="diff-demo" aria-hidden="true">
+      <div class="row ctx">  12 │ const config = loadConfig();</div>
+      <div class="row del">- 13 │ const timeout = 30;</div>
+      <div class="row add">+ 13 │ const timeout = 60; // 与中继保持一致</div>
+      <div class="row ctx">  14 │ export default config;</div>
+    </div>
+    <h3>两档都守的底线</h3>
+    <ul class="tight">
+      <li>只能写<strong>已打开的工作区文件夹内</strong>的文件，只许文本文件，单文件上限 512 KB，永不碰 <code>.git</code>。</li>
+      <li>目标文件在编辑器里有<strong>未保存的改动</strong>时会被拒绝，而不是覆盖——防丢稿。</li>
+      <li>删除先进<strong>回收站</strong>，能捞回来。</li>
+      <li>想彻底关掉写入：把设置 <code>museBridge.allowWrites</code> 设为 <code>false</code>，写调用会直接以 <code>writes_disabled</code> 失败。</li>
+    </ul>
+  </section>
+
+  <section id="zh-settings">
+    <h2>设置</h2>
+    <table>
+      <tr><th>设置</th><th>默认值</th><th>作用</th></tr>
+      <tr><td><code>museBridge.relayUrl</code></td><td><code>https://bridge.test.morijiu.cn</code></td><td>本设备要连接的中继地址。改成你自建的中继即可，改完自动断开并按新地址重连。</td></tr>
+      <tr><td><code>museBridge.writeApproval</code></td><td><code>ask</code></td><td>写入怎么批准。<code>ask</code>：每处改动先在面板出确认卡片，你点批准才落盘；<code>auto</code>：立即落盘并记入变更日志供事后核对。也可以直接在面板输入框那一行切换。</td></tr>
+      <tr><td><code>museBridge.allowWrites</code></td><td><code>true</code></td><td>是否允许 Muse 写文件。默认开启；设为 <code>false</code> 可让这台设备拒绝一切写入。</td></tr>
+    </table>
+    <div class="note"><p><code>museBridge.deviceId</code> 是旧版管理员预置配对流程的设置，留空即可——自注册设备的编号存在 SecretStorage 里。<code>museBridge.mode</code> 同样已弃用、会被忽略：权限不再分模式。</p></div>
+  </section>
+
+  <section id="zh-selfhost">
+    <h2>自建中继</h2>
+    <p>中继是一个小的 Node.js 服务，就在同一个仓库的 <code>relay/</code> 目录里，自托管完全可选：把它部署到你自己的服务器（建议套 HTTPS），再把插件的 <code>museBridge.relayUrl</code> 指过去即可。每个 Release 里的 <code>muse-bridge-relay-*.tar.gz</code> 就是可直接部署的整包。部署步骤、令牌与管理网页的说明见仓库的 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md">使用说明（docs/USAGE.md）</a>，架构与线协议分别见 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/DESIGN.md">DESIGN.md</a> 与 <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/PROTOCOL.md">PROTOCOL.md</a>。</p>
+  </section>
+
+  <section id="zh-faq">
+    <h2>常见问题</h2>
+    <details>
+      <summary>设备一直停在“等待批准”，连不上？</summary>
+      <p>新设备默认零能力，必须先被批准：让中继所有者在管理网页（中继地址 + <code>/admin</code>）的设备列表里点 Approve，或让他的 Muse 代为批准。批准后插件会自动连上，不用你再操作。</p>
+    </details>
+    <details>
+      <summary>Muse 改文件时报 <code>writes_disabled</code>？</summary>
+      <p>说明这台设备的 <code>museBridge.allowWrites</code> 被设成了 <code>false</code>。在 VS Code 设置里把它改回 <code>true</code> 即可；写入模式（批准/自动）由 <code>museBridge.writeApproval</code> 或面板输入框那一行的选择器决定。</p>
+    </details>
+    <details>
+      <summary>设备显示离线 / 发任务没反应？</summary>
+      <p>依次检查：VS Code 里插件是否处于已连接状态；这台设备是否已被批准（未批准会被中继拒绝）；<code>museBridge.relayUrl</code> 是否指向正确的中继。都正常还不行，去管理网页的设备列表看这台设备的状态。</p>
+    </details>
+    <details>
+      <summary>管理网页在哪？</summary>
+      <p>就是中继地址后面加 <code>/admin</code>，例如默认托管中继是 <code>https://bridge.test.morijiu.cn/admin</code>。登录用的是中继管理员令牌（在中继所有者手里，不在插件里）。</p>
+    </details>
+    <details>
+      <summary>换了台电脑，怎么把新机器接上？</summary>
+      <p>在新机器上装插件、点 Connect，它会自己生成一台新设备；让所有者在管理网页批准它即可。旧设备不用了的话，可以在管理网页里吊销。</p>
+    </details>
+  </section>
+
+  <section id="zh-security">
+    <h2>安全模型（一页版）</h2>
+    <ul class="tight">
+      <li><strong>一设备一钥</strong>：设备密钥在本机生成、只存 VS Code SecretStorage；离开你机器的只有它的 <strong>SHA-256 哈希</strong>，中继只存哈希、永不存密钥。</li>
+      <li><strong>新设备零能力</strong>：批准之前不能发任务、连接也会被拒。</li>
+      <li><strong>中继永不落盘代码内容</strong>：它只转发；日志只有工具名、简短参数摘要和结果，绝不含文件内容或密钥。</li>
+      <li><strong>中继无法给插件提权</strong>：写入按你本地选的模式落盘，这个模式在本地设置里，中继改不了；随时可以吊销任何设备，密钥立即失效。</li>
+      <li><strong>只向外连</strong>：插件主动拨出 WebSocket，你的机器上没有任何监听端口。</li>
+    </ul>
+  </section>
+
+  <footer>
+    <p>Muse Bridge for VS Code · MIT 许可证</p>
+    <p>非官方社区项目，与 Meta、微软均无隶属、背书或支持关系。“Muse”是 Meta Platforms, Inc. 的产品；本项目只使用 Muse 公开提供的机制。</p>
+  </footer>
+</div>
+
+<!-- ================= English ================= -->
+<div id="lang-en" class="hidden">
+  <div class="hero">
+    <div class="mark">
+      <svg width="72" height="72" viewBox="0 0 32 32" aria-hidden="true"><rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="none" stroke="#0064e0" stroke-width="2"/><path d="M7 22.5c2.8-6.8 4.6-12.6 5.6-12.4 1 .2 1.2 6.4 2.3 9.9 1-3.2 2.4-9.5 3.9-9.7 1.6-.2 2.4 6.4 5.2 12.4" fill="none" stroke="#0064e0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <h1>Muse Bridge for VS Code</h1>
+    <p class="pitch">Chat with your Muse personal assistant right inside VS Code: it reads your workspace, searches your code and makes the edits you ask for — while you stay in control of how every write lands, in one continuous conversation, through a relay you control.</p>
+    <div class="btns">
+      <a class="btn primary" href="https://marketplace.visualstudio.com/items?itemName=morijiu.muse-vscode-bridge">Install from the Marketplace</a>
+      <a class="btn ghost" href="https://github.com/MoRijiu/muse-vscode-bridge">GitHub repository</a>
+    </div>
+  </div>
+
+  <section id="en-what">
+    <h2>What it is</h2>
+    <p class="lead">Muse lives in the cloud and cannot touch the code open on your machine. This bridge connects the two sides with three parts:</p>
+    <div class="cards">
+      <div class="card">
+        <h3>🧩 The extension</h3>
+        <p>Runs in VS Code on your computer: provides the chat panel and answers Muse's read, search and write tool calls against the open workspace.</p>
+      </div>
+      <div class="card">
+        <h3>🌉 The relay</h3>
+        <p>Runs on a server you control: device registry, task inbox and message forwarding only — your code passes through, it is never persisted.</p>
+      </div>
+      <div class="card">
+        <h3>🤖 The Muse side</h3>
+        <p>Runs on your Muse's computer: a small hook polls the task inbox and wakes Muse only when a task arrives.</p>
+      </div>
+    </div>
+    <div class="note"><p>Nothing listens on your machine: the extension dials out over WebSocket, so no public IP or open port is needed.</p></div>
+  </section>
+
+  <section id="en-install">
+    <h2>Install</h2>
+    <p class="lead">Requirements: VS Code <code>^1.95</code>, and a Muse personal assistant set up on the other side of the relay.</p>
+    <h3>Option 1: Marketplace (recommended)</h3>
+    <ol class="steps">
+      <li>Open the Extensions view in VS Code and search for <strong>“Muse Bridge for VS Code”</strong> — check the publisher is <code>morijiu</code>.</li>
+      <li>Click <strong>Install</strong>. The Muse Bridge icon appears in the activity bar.</li>
+    </ol>
+    <h3>Option 2: VSIX</h3>
+    <ol class="steps">
+      <li>Download <code>muse-vscode-bridge-&lt;version&gt;.vsix</code> from the <a href="https://github.com/MoRijiu/muse-vscode-bridge/releases">GitHub Releases page</a>.</li>
+      <li>Run <strong>Extensions: Install from VSIX…</strong> in VS Code and pick the file.</li>
+    </ol>
+    <div class="note"><p>Every Release ships three artifacts: the <code>.vsix</code> (the extension itself), <code>muse-bridge-relay-*.tar.gz</code> (the relay service, for self-hosting) and <code>muse-bridge-muse-side-*.tar.gz</code> (the Muse-side scripts, for your Muse). Installing just the extension? The first file is all you need.</p></div>
+  </section>
+
+  <section id="en-pairing">
+    <h2>Connect &amp; pair</h2>
+    <p class="lead">There are no codes to type. On first connect, the extension generates its own device identity on your machine:</p>
+    <ol class="steps">
+      <li>Open the Muse Bridge panel and click <strong>Connect</strong> (or run <strong>Muse Bridge: Connect / Reconnect</strong>). The extension creates a device id and a device key on the spot: the key stays in VS Code SecretStorage, and only the key's SHA-256 hash is sent to the relay at registration.</li>
+      <li>A new device starts out <strong>pending, with zero capabilities</strong>: the panel shows the device id (read-only) and a “waiting for approval” state.</li>
+      <li>The relay owner opens the <strong>relay admin console</strong> (the relay address + <code>/admin</code>) and clicks <strong>Approve</strong> on the device — or asks their Muse to approve it.</li>
+      <li>Once approved, the extension connects automatically and you can start sending tasks.</li>
+    </ol>
+    <div class="note"><p>One key per device, and any device can be revoked on the relay at any time — its key stops working immediately. Setting up a second computer? Repeat the same four steps there; it becomes a new device.</p></div>
+  </section>
+
+  <section id="en-usage">
+    <h2>Everyday use</h2>
+    <ul class="tight">
+      <li><strong>Send a task</strong>: type it in the panel's composer — <strong>Enter</strong> sends, <strong>Shift+Enter</strong> inserts a newline. The context chip above the composer shows the active file; your instruction carries it (and the current selection) as context.</li>
+      <li><strong>Watch the answer</strong>: replies stream in delivery by delivery, <strong>one card per delivery</strong> (paragraphs inside one delivery stay together in its card; the final result is a card of its own). A receipt under your message tracks it: sent → read / working → done.</li>
+      <li><strong>Continuous conversation</strong>: follow-ups automatically carry the earlier turns (the last 10), so references like “this file” or “the one you just changed” land.</li>
+      <li><strong>New conversation</strong>: changing topic? Click <strong>New conversation</strong> in the panel header — the next message starts from a fresh context. Old tasks stay on the relay; nothing is deleted.</li>
+      <li><strong>Nice touches</strong>: the composer can be dragged taller and shows a live Markdown preview while you type; code blocks have copy / wrap-toggle buttons and wide tables scroll sideways.</li>
+    </ul>
+  </section>
+
+  <section id="en-editing">
+    <h2>Editing files</h2>
+    <p class="lead">Muse has two kinds of tools: <strong>read tools</strong> (list files, read a file, see open editors, get diagnostics, search text), always available; and <strong>write tools</strong> (create/overwrite, exact-match edit, delete), on by default. How each write lands is the mode you pick in the composer's footer row:</p>
+    <div class="cards">
+      <div class="card">
+        <h3>✅ Ask before writing (default)</h3>
+        <p>Every change first appears as a <strong>confirmation card inside the panel</strong>: a diff with line numbers (additions green, deletions red). Click <strong>Approve</strong> and it lands; click <strong>Reject</strong> and nothing is written. No native popups, nothing modal. No decision within five minutes also means no write — and there is no session-wide blanket approval.</p>
+      </div>
+      <div class="card">
+        <h3>⚡ Auto-write</h3>
+        <p>Changes apply immediately. Each turn leaves a <strong>Changes</strong> entry; expand it to open the same diff viewer and review, file by file, exactly which lines changed. The before/after contents live only in your local memory for this review — never persisted, never sent anywhere.</p>
+      </div>
+    </div>
+    <div class="diff-demo" aria-hidden="true">
+      <div class="row ctx">  12 │ const config = loadConfig();</div>
+      <div class="row del">- 13 │ const timeout = 30;</div>
+      <div class="row add">+ 13 │ const timeout = 60; // keep in step with the relay</div>
+      <div class="row ctx">  14 │ export default config;</div>
+    </div>
+    <h3>Rails that hold in both modes</h3>
+    <ul class="tight">
+      <li>Writes are confined to the <strong>open workspace folders</strong>, text files only, capped at 512 KB, and never touch <code>.git</code>.</li>
+      <li>A file with <strong>unsaved editor changes</strong> is refused rather than overwritten — no lost work.</li>
+      <li>Deletes go to the <strong>trash</strong> first, so they can be recovered.</li>
+      <li>To refuse writes entirely on a device, set <code>museBridge.allowWrites</code> to <code>false</code> — write calls then fail with <code>writes_disabled</code>.</li>
+    </ul>
+  </section>
+
+  <section id="en-settings">
+    <h2>Settings</h2>
+    <table>
+      <tr><th>Setting</th><th>Default</th><th>What it does</th></tr>
+      <tr><td><code>museBridge.relayUrl</code></td><td><code>https://bridge.test.morijiu.cn</code></td><td>Base URL of the relay this device connects to. Point it at your own relay to self-host; the extension disconnects and reconnects automatically.</td></tr>
+      <tr><td><code>museBridge.writeApproval</code></td><td><code>ask</code></td><td>How writes are approved. <code>ask</code>: every change appears as a confirmation card with a diff in the panel and applies only when you approve it there. <code>auto</code>: changes apply immediately and are recorded in the panel's change log with diffs for review. You can also switch it from the selector in the composer footer.</td></tr>
+      <tr><td><code>museBridge.allowWrites</code></td><td><code>true</code></td><td>Allow Muse to write files. On by default; set to <code>false</code> to make this device refuse all writes.</td></tr>
+    </table>
+    <div class="note"><p>The <code>museBridge.deviceId</code> setting belongs to a legacy, admin-provisioned pairing flow — leave it empty; self-registered devices keep their id in SecretStorage. The <code>museBridge.mode</code> setting is likewise deprecated and ignored: permissions are not modal.</p></div>
+  </section>
+
+  <section id="en-selfhost">
+    <h2>Self-hosting the relay</h2>
+    <p>The relay is a small Node.js service in the same repository (<code>relay/</code>), and self-hosting is entirely optional: deploy it on a server you control (HTTPS recommended), then point the extension's <code>museBridge.relayUrl</code> at it. The <code>muse-bridge-relay-*.tar.gz</code> attached to every Release is the deployable bundle. Deployment steps, tokens and the admin console are covered in the repo's <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/USAGE.md">usage guide (docs/USAGE.md)</a>; architecture and the wire protocol live in <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/DESIGN.md">DESIGN.md</a> and <a href="https://github.com/MoRijiu/muse-vscode-bridge/blob/main/docs/PROTOCOL.md">PROTOCOL.md</a>.</p>
+  </section>
+
+  <section id="en-faq">
+    <h2>FAQ</h2>
+    <details>
+      <summary>My device is stuck on “waiting for approval”.</summary>
+      <p>New devices have zero capabilities until approved: the relay owner approves yours in the admin console (relay address + <code>/admin</code>), or asks their Muse to approve it. The extension connects automatically right after — nothing more for you to do.</p>
+    </details>
+    <details>
+      <summary>Writes fail with <code>writes_disabled</code>.</summary>
+      <p>That device has <code>museBridge.allowWrites</code> set to <code>false</code>. Flip it back to <code>true</code> in VS Code settings. The approval mode itself (ask vs auto) is <code>museBridge.writeApproval</code>, or the selector in the composer footer.</p>
+    </details>
+    <details>
+      <summary>The device shows offline / tasks get no answer.</summary>
+      <p>Check, in order: the extension shows Connected in VS Code; the device has actually been approved (unapproved devices are refused by the relay); and <code>museBridge.relayUrl</code> points at the right relay. Still stuck? Look at the device's row in the admin console's device list.</p>
+    </details>
+    <details>
+      <summary>Where is the admin console?</summary>
+      <p>It is the relay address with <code>/admin</code> appended — for the default hosted relay, <code>https://bridge.test.morijiu.cn/admin</code>. It signs in with the relay admin token, which belongs to the relay owner, not the extension.</p>
+    </details>
+    <details>
+      <summary>I got a new computer. How do I connect it?</summary>
+      <p>Install the extension there and click Connect — it generates a fresh device identity. The owner approves the new device in the admin console, and you can revoke the old one there too.</p>
+    </details>
+  </section>
+
+  <section id="en-security">
+    <h2>Security model (the short version)</h2>
+    <ul class="tight">
+      <li><strong>One key per device</strong>: the device key is generated locally and kept in VS Code SecretStorage; the only thing that ever leaves your machine is its <strong>SHA-256 hash</strong> — the relay stores hashes, never keys.</li>
+      <li><strong>New devices have zero capabilities</strong> until the owner approves them: they cannot submit tasks and their connections are refused.</li>
+      <li><strong>The relay never persists code contents</strong>: it only forwards; logs contain tool names, short argument summaries and outcomes — never file contents or keys.</li>
+      <li><strong>The relay cannot raise the extension's permissions</strong>: writes land under the approval mode you chose locally, and any device can be revoked at any time, effective immediately.</li>
+      <li><strong>Outbound only</strong>: the extension dials out over WebSocket; nothing listens on your machine.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <p>Muse Bridge for VS Code · MIT License</p>
+    <p>Unofficial community project. Not affiliated with, endorsed by, or supported by Meta or Microsoft. “Muse” is a product of Meta Platforms, Inc.; this project only builds on publicly available Muse mechanisms.</p>
+  </footer>
+</div>
+</main>
+<script>
+function setLang(lang){
+  var zh = lang === 'zh';
+  document.getElementById('lang-zh').classList.toggle('hidden', !zh);
+  document.getElementById('lang-en').classList.toggle('hidden', zh);
+  document.getElementById('nav-zh').classList.toggle('hidden', !zh);
+  document.getElementById('nav-en').classList.toggle('hidden', zh);
+  document.getElementById('btn-zh').classList.toggle('active', zh);
+  document.getElementById('btn-en').classList.toggle('active', !zh);
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+}
+document.querySelectorAll('[data-nav]').forEach(function(a){
+  a.addEventListener('click', function(ev){
+    var key = a.getAttribute('data-nav');
+    if(key === 'top'){ return; }
+    var lang = document.getElementById('lang-zh').classList.contains('hidden') ? 'en' : 'zh';
+    var el = document.getElementById(lang + '-' + key);
+    if(el){ ev.preventDefault(); el.scrollIntoView({behavior:'smooth'}); history.replaceState(null,'','#'+key); }
+  });
+});
+setLang((navigator.language || 'en').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en');
+</script>
+</body>
+</html>

@@ -2,6 +2,8 @@
 
 **English** | [简体中文](#简体中文)
 
+📖 **User guide (web, EN / 中文）:** https://morijiu.github.io/muse-vscode-bridge/
+
 Chat with your Muse personal assistant right inside VS Code — in a
 panel that streams its answers as they arrive and keeps the
 conversation going from one message to the next. It works in the
@@ -184,6 +186,8 @@ MIT
 > **非官方社区项目。** 与 Meta、微软均无隶属、背书或支持关系。
 > “Muse”是 Meta Platforms, Inc. 的产品；本插件只使用 Muse 公开
 > 提供的机制。
+
+📖 **使用教程（网页版，中英双语）：** https://morijiu.github.io/muse-vscode-bridge/
 
 ### 它是怎么工作的
 
