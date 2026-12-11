@@ -80,6 +80,7 @@ function taskFromRow(row) {
     status: row.status,
     created_at: row.created_at,
     claimed_at: row.claimed_at,
+    seen_at: row.seen_at ?? null,
     progress,
     progress_chunks: progressChunks,
     result: row.result === null ? null : JSON.parse(row.result),
@@ -115,6 +116,7 @@ export class Store {
         status TEXT NOT NULL,
         created_at TEXT NOT NULL,
         claimed_at TEXT,
+        seen_at TEXT,
         progress TEXT NOT NULL DEFAULT '',
         progress_chunks TEXT,
         result TEXT,
@@ -148,6 +150,12 @@ export class Store {
     // and taskFromRow reports an empty history for them.
     if (!taskColumns.some((c) => c.name === 'history')) {
       this.db.exec('ALTER TABLE tasks ADD COLUMN history TEXT');
+    }
+    // Databases created before the seen acknowledgement have no
+    // seen_at column; add it in place. Existing tasks keep NULL
+    // (never marked as seen by the Muse-side watcher).
+    if (!taskColumns.some((c) => c.name === 'seen_at')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN seen_at TEXT');
     }
     this.closed = false;
     this.migrateFromJson(legacyJsonFile);
@@ -212,8 +220,8 @@ export class Store {
         : [];
     this.db
       .prepare(
-        `INSERT INTO tasks (id, device_id, instruction, context, history, status, created_at, claimed_at, progress, progress_chunks, result, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, device_id, instruction, context, history, status, created_at, claimed_at, seen_at, progress, progress_chunks, result, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         t.id,
@@ -224,6 +232,7 @@ export class Store {
         t.status,
         t.created_at,
         t.claimed_at ?? null,
+        t.seen_at ?? null,
         progress,
         JSON.stringify(chunks),
         t.result == null ? null : JSON.stringify(t.result),
@@ -288,7 +297,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE tasks SET device_id = ?, instruction = ?, context = ?, history = ?, status = ?,
-         claimed_at = ?, progress = ?, progress_chunks = ?, result = ?, updated_at = ? WHERE id = ?`,
+         claimed_at = ?, seen_at = ?, progress = ?, progress_chunks = ?, result = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         task.device_id,
@@ -297,6 +306,7 @@ export class Store {
         JSON.stringify(Array.isArray(task.history) ? task.history : []),
         task.status,
         task.claimed_at ?? null,
+        task.seen_at ?? null,
         progress,
         JSON.stringify(chunks),
         task.result == null ? null : JSON.stringify(task.result),

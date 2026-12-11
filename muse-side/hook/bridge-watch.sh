@@ -155,6 +155,14 @@ if [ "${cnt:-0}" -gt 0 ] 2>/dev/null; then
     printf '%s' "$out" | jq -c '{tasks}' > "$tmp"
   fi
   mv "$tmp" "$PENDING"
+  # Seen-ack the NEW tasks right away (best effort): the relay stamps
+  # seen_at, so the user's panel lights its "working" indicator within
+  # one panel refresh instead of after the woken agent's cold start
+  # and claim. A failed ack is harmless — the agent's claim still
+  # flips the state a few seconds later.
+  printf '%s' "$out" | jq -r '.tasks[]?.id' 2>/dev/null | while read -r tid; do
+    [ -n "$tid" ] && python3 "$BRIDGE_PY" seen "$tid" >/dev/null 2>&1 || true
+  done
   total=$(jq '[.tasks[]?] | length' "$PENDING" 2>/dev/null || echo "$cnt")
   ids=$(jq -c '[.tasks[].id]' "$PENDING")
   log "persisted $cnt new task(s), $total waiting in pending"

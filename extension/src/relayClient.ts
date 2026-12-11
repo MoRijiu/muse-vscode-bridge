@@ -26,6 +26,9 @@ export interface BridgeTask {
   status: string;
   created_at: string;
   claimed_at?: string | null;
+  /** When the Muse-side watcher first spotted this task in the
+   *  inbox (v0.6.8 seen ack); null/absent on older relays. */
+  seen_at?: string | null;
   /** Prior turns of the conversation this task continues, oldest
    *  first; [] when the task starts a conversation. */
   history?: TaskHistoryTurn[];

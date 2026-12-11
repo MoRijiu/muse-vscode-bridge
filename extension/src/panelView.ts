@@ -105,6 +105,8 @@ export interface TaskItem {
   answerFooter: string;
   createdAt: string;
   claimedAt: string;
+  /** When the Muse-side watcher spotted the task ('' if never). */
+  seenAt: string;
   updatedAt: string;
   /**
    * Chat-style timestamp line shown above the user's bubble: the
@@ -162,11 +164,16 @@ export interface ReceiptInfo {
 }
 
 /** Map a task status to its read receipt. Unknown statuses are shown
- *  verbatim with no check marks. */
-export function receiptForStatus(status: string): ReceiptInfo {
+ *  verbatim with no check marks. A queued task the Muse-side
+ *  watcher has already spotted (seenAt set, v0.6.8) reads as
+ *  in-progress: the pickup already happened, only the agent's cold
+ *  start remains. */
+export function receiptForStatus(status: string, seenAt?: string): ReceiptInfo {
   switch (status) {
     case 'queued':
-      return { label: '已发送', checks: 1, tone: 'muted' };
+      return seenAt
+        ? { label: '已读 · 处理中', checks: 2, tone: 'active' }
+        : { label: '已发送', checks: 1, tone: 'muted' };
     case 'claimed':
       return { label: '已读 · 处理中', checks: 2, tone: 'active' };
     case 'done':
@@ -908,9 +915,11 @@ export function assistantChatTime(
   claimedAt: string,
   updatedAt: string,
   now: Date = new Date(),
+  seenAt = '',
 ): string {
   if (status === 'done' || status === 'failed') return formatChatTime(updatedAt, now);
   if (status === 'claimed') return formatChatTime(claimedAt, now);
+  if (status === 'queued' && seenAt) return formatChatTime(seenAt, now);
   return '';
 }
 
@@ -970,6 +979,7 @@ export function prepareTaskItems(
         : [];
     const createdAt = asString(t.created_at);
     const claimedAt = asString(t.claimed_at);
+    const seenAt = asString(t.seen_at);
     const updatedAt = asString(t.updated_at);
     items.push({
       id,
@@ -977,7 +987,7 @@ export function prepareTaskItems(
       instructionText: asString(t.instruction),
       instructionBlocks: parseMarkdownLite(asString(t.instruction)),
       status,
-      receipt: receiptForStatus(status),
+      receipt: receiptForStatus(status, seenAt),
       summary,
       progress,
       answer: answer.text,
@@ -991,9 +1001,10 @@ export function prepareTaskItems(
       answerFooter: completionFooter(status, summary, progress),
       createdAt,
       claimedAt,
+      seenAt,
       updatedAt,
       userTimeText: userChatTime(createdAt, now),
-      assistantTimeText: assistantChatTime(status, claimedAt, updatedAt, now),
+      assistantTimeText: assistantChatTime(status, claimedAt, updatedAt, now, seenAt),
     });
   }
   items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -1030,14 +1041,27 @@ export function buildConversationMarkdown(items: TaskItem[]): string {
 export const POLL_FAST_MS = 2_000;
 export const POLL_SLOW_MS = 5_000;
 
-/** A task is in progress while Muse has claimed it and is streaming. */
-export function hasInProgressTask(tasks: Array<{ status: string }>): boolean {
-  return tasks.some((t) => t.status === 'claimed');
+/** A task is in progress while Muse has claimed it and is
+ *  streaming — or, since v0.6.8, while it is still queued but the
+ *  Muse-side watcher has already spotted it (seen): pickup has
+ *  happened and the working indicator should already be lit. */
+export function hasInProgressTask(
+  tasks: Array<{ status: string; seenAt?: string }>,
+): boolean {
+  return tasks.some(
+    (t) => t.status === 'claimed' || (t.status === 'queued' && !!t.seenAt),
+  );
 }
 
-/** Poll fast while any task is in progress, slow otherwise. */
-export function pollIntervalMs(tasks: Array<{ status: string }>): number {
-  return hasInProgressTask(tasks) ? POLL_FAST_MS : POLL_SLOW_MS;
+/** Poll fast while any task is in progress — and also while one is
+ *  merely queued: the wait for the seen ack / claim is exactly when
+ *  a state change is imminent and a 5 s lag would show. */
+export function pollIntervalMs(
+  tasks: Array<{ status: string; seenAt?: string }>,
+): number {
+  return hasInProgressTask(tasks) || tasks.some((t) => t.status === 'queued')
+    ? POLL_FAST_MS
+    : POLL_SLOW_MS;
 }
 
 /** True when a scrollable element is close enough to its bottom that
@@ -1700,7 +1724,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   }
   function startWorking(rec, t) {
     if (!rec.workingSince) {
-      const claimed = Date.parse(t.claimedAt || '');
+      const claimed = Date.parse(t.claimedAt || t.seenAt || '');
       rec.workingSince = Number.isFinite(claimed) ? claimed : Date.now();
     }
     workingRecs.add(rec);
@@ -1886,6 +1910,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     rec.checks.textContent = '';
     for (let i = 0; i < (r.checks || 0); i++) rec.checks.appendChild(checkSvg());
     rec.receiptLabel.textContent = r.label;
+    rec.receiptText = r.label;
   }
 
   function updateTurn(rec, t) {
@@ -1909,8 +1934,13 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     if (rec.status !== t.status) {
       rec.status = t.status;
       updateReceipt(rec, t);
+    } else if (t.receipt && rec.receiptText !== t.receipt.label) {
+      // Same status, new receipt: a queued task the watcher has
+      // just spotted (seen) reads as in-progress without a status
+      // change (v0.6.8).
+      updateReceipt(rec, t);
     }
-    if (t.status === 'claimed') {
+    if (t.status === 'claimed' || (t.status === 'queued' && t.seenAt)) {
       rec.assistantTurn.style.display = '';
       if (rec.mode !== 'streaming') {
         rec.mode = 'streaming';

@@ -8,6 +8,25 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.6.8
+
+- **Faster "working" feedback**: the Muse-side watcher now
+  acknowledges each task the moment it spots it in the inbox
+  (a new relay `seen_at` stamp), so the panel lights its
+  已读 · 处理中 receipt and the working indicator within one
+  poll cycle — instead of only after the woken agent's cold
+  start and claim. The panel also polls at the fast cadence
+  while a task is merely queued, so the state change shows up
+  as soon as it lands. The actual work still starts when the
+  agent boots; what shrank is the silent gap before it.
+
+- **「处理中」亮得更快**：Muse 侧的巡检一在收件箱看到任务就
+  立刻回执（中继新增 `seen_at` 标记），面板在一个刷新周期内
+  就亮起「已读 · 处理中」和处理中动画 — 不再等被唤醒的进程
+  冷启动完再接单才有反应。面板在任务排队期间也改用快速
+  刷新，状态一变就显示。实际干活仍从进程启动后开始，缩短
+  的是之前那段没反应的空白。
+
 ## 0.6.7
 
 - **Activity-bar icon**: the sidebar icon is now the same M logo

@@ -49,6 +49,9 @@ class StubRelay(BaseHTTPRequestHandler):
         elif self.path == "/v1/tasks/task_1/claim":
             payload, status = {"id": "task_1", "status": "claimed",
                                 "history": HISTORY}, 200
+        elif self.path == "/v1/tasks/task_1/seen":
+            payload, status = {"id": "task_1", "status": "queued",
+                                "seen_at": "2026-01-01T00:00:30.000Z"}, 200
         elif self.path == "/v1/tasks/task_1/result":
             payload, status = {"id": "task_1", "status": body["status"],
                                 "result": {"summary": body["summary"]}}, 200
@@ -131,6 +134,16 @@ class BridgeCliTest(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["status"], "claimed")
         method, path, auth, _, _ = self.last_request()
         self.assertEqual((method, path), ("POST", "/v1/tasks/task_1/claim"))
+        self.assertEqual(auth, f"Bearer {TOKEN}")
+
+    def test_seen(self):
+        r = self.run_cli("seen", "task_1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["status"], "queued")
+        self.assertEqual(out["seen_at"], "2026-01-01T00:00:30.000Z")
+        method, path, auth, _, _ = self.last_request()
+        self.assertEqual((method, path), ("POST", "/v1/tasks/task_1/seen"))
         self.assertEqual(auth, f"Bearer {TOKEN}")
 
     def test_history_surfaces_in_inbox_and_claim_output(self):
