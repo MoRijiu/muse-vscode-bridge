@@ -1070,6 +1070,16 @@ test('buildPanelHtml wires the command confirmation cards', () => {
   assert.ok(html.includes('批准运行'), 'the approve button is labelled for commands');
 });
 
+test('buildPanelHtml leaves no settled confirmation cards behind', () => {
+  // v0.7.1 (owner's call): a decided card is removed, never collapsed
+  // to an outcome line — none of the old outcome strings may render.
+  const html = buildPanelHtml('NONCE123', "'self'");
+  assert.ok(!html.includes('已批准写入'), 'no settled write outcome line');
+  assert.ok(!html.includes('已拒绝 · 未写入'), 'no rejected write outcome line');
+  assert.ok(!html.includes('已超时 · 未运行'), 'no timed-out command outcome line');
+  assert.ok(html.includes("c.state !== 'pending'"), 'the webview renders pending cards only');
+});
+
 test('buildPanelHtml has chat bubbles, receipts and the settings gear', () => {
   const html = buildPanelHtml('NONCE123', "'self'");
   assert.ok(html.includes('user-bubble'), 'user bubble style');
@@ -1574,8 +1584,10 @@ test('v0.6.3: the panel draws its own write confirmation — diff viewer, button
   assert.ok(html.includes('diff-line '), 'diff lines carry their kind class');
   assert.ok(html.includes('updateChanges(state.changes'), 'the change log renders from state');
   assert.ok(html.includes('change-tag'), 'change entries carry the 变更 tag');
-  // Decided cards collapse to their one-line outcome.
-  assert.ok(html.includes('已批准写入'), 'approved outcome line');
-  assert.ok(html.includes('已拒绝 · 未写入'), 'rejected outcome line');
-  assert.ok(html.includes('已超时 · 未写入'), 'timeout outcome line');
+  // Decided cards are removed, not collapsed (the collapse-to-outcome
+  // behaviour pinned here in v0.6.3 was overruled by the owner in
+  // v0.7.1 — see the dedicated no-settled-cards test above).
+  assert.ok(!html.includes('已批准写入'), 'no approved outcome line');
+  assert.ok(!html.includes('已拒绝 · 未写入'), 'no rejected outcome line');
+  assert.ok(!html.includes('已超时 · 未写入'), 'no timeout outcome line');
 });

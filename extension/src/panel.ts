@@ -282,7 +282,7 @@ export class PanelProvider implements vscode.WebviewViewProvider {
 
   /** A 批准/拒绝 click on a confirmation card: hand the decision to
    *  the write-UI center (which resolves the pending tool call) and
-   *  repaint so the card collapses to its outcome line. Decisions
+   *  repaint so the decided card is removed. Decisions
    *  for unknown or already-settled cards are ignored there. */
   private handleWriteDecision(id: string, decision: string): void {
     if (!id || (decision !== 'approved' && decision !== 'rejected')) return;

@@ -1281,12 +1281,11 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
      自动写入 applies immediately and leaves the review to the
      change log. It writes the museBridge.writeApproval setting. */
   .approval-select { font: inherit; font-size: 0.85em; color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); background: var(--vscode-dropdown-background, var(--vscode-input-background)); border: 1px solid var(--vscode-dropdown-border, rgba(128,128,128,0.4)); border-radius: 6px; padding: 2px 4px; cursor: pointer; flex: none; }
-  /* Write confirmation cards: the in-panel replacement for the old
-     native modal. A pending card shows the full diff viewer and the
-     批准/拒绝 buttons; once decided it collapses to one outcome
-     line. */
+  /* Confirmation cards (writes and commands): the in-panel
+     replacement for the old native modal. A pending card shows its
+     content (a diff viewer, or the command line) and the 批准/拒绝
+     buttons; once decided the card is removed, not kept. */
   .confirm-card { background: var(--vscode-input-background); border: 1px solid var(--vscode-editorWarning-foreground, #cca700); border-radius: 10px; padding: 8px 10px; margin: 0 4px 10px 0; }
-  .confirm-card.settled { border-color: var(--vscode-panel-border, rgba(128,128,128,0.35)); }
   .confirm-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
   .confirm-title { font-weight: 600; overflow-wrap: break-word; min-width: 0; }
   .confirm-stats { font-size: 0.85em; color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
@@ -1296,8 +1295,6 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   .confirm-reject { font: inherit; background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2)); color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); border: none; border-radius: 6px; padding: 4px 14px; cursor: pointer; }
   .confirm-reject:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,0.3)); }
   .confirm-approve:disabled, .confirm-reject:disabled { opacity: 0.5; cursor: default; }
-  .confirm-outcome { font-size: 0.9em; color: var(--vscode-descriptionForeground); }
-  .confirm-outcome.rejected, .confirm-outcome.timeout { color: var(--vscode-errorForeground); }
   .confirm-note { margin-top: 6px; color: var(--vscode-descriptionForeground); font-size: 0.9em; }
   /* Command confirmation cards reuse the confirm-card shell; the
      command line itself sits in a monospace block, verbatim. */
@@ -2110,10 +2107,12 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   // --- Write confirmation cards --------------------------------------
   // In ask mode a write tool call parks here as a card: file + tool,
   // the full diff viewer, and 批准/拒绝 buttons that post the
-  // decision back to the host. The card stays (collapsed to its
-  // one-line outcome) after the decision, so the flow keeps a record
-  // of what was approved or refused. Keyed by confirmation id like
-  // turns are keyed by task id; settled parts are never re-rendered.
+  // decision back to the host. Once decided, the card is REMOVED —
+  // the owner asked for no settled cards left behind (v0.7.1); the
+  // outcome speaks for itself (the write lands or the tool call
+  // fails back to Muse, and applied writes remain reviewable in
+  // the change log below). Keyed by confirmation id like turns are
+  // keyed by task id.
   const confirmBox = el('div', 'confirm-box');
   const confirmRecs = new Map();
 
@@ -2142,10 +2141,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     actions.appendChild(approveBtn);
     actions.appendChild(rejectBtn);
     root.appendChild(actions);
-    const outcomeEl = el('div', 'confirm-outcome');
-    outcomeEl.style.display = 'none';
-    root.appendChild(outcomeEl);
-    const rec = { root, diffEl, noteEl, actions, approveBtn, rejectBtn, outcomeEl, state: '', clicked: false };
+    const rec = { root, diffEl, noteEl, actions, approveBtn, rejectBtn, clicked: false };
     approveBtn.addEventListener('click', () => {
       if (rec.clicked) return;
       rec.clicked = true;
@@ -2163,41 +2159,24 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     return rec;
   }
 
-  function updateConfirmRec(rec, c) {
-    if (rec.state === c.state) return;
-    rec.state = c.state;
-    if (c.state === 'pending') return;
-    // Decided (or timed out): collapse to the one-line outcome.
-    rec.root.classList.add('settled');
-    if (rec.diffEl) rec.diffEl.style.display = 'none';
-    if (rec.noteEl) rec.noteEl.style.display = 'none';
-    rec.actions.style.display = 'none';
-    const outcome =
-      c.state === 'approved' ? (c.kind === 'delete' ? '已批准删除' : '已批准写入')
-      : c.state === 'rejected' ? '已拒绝 · 未写入'
-      : '已超时 · 未写入';
-    rec.outcomeEl.textContent = outcome;
-    rec.outcomeEl.className = 'confirm-outcome' +
-      (c.state === 'rejected' || c.state === 'timeout' ? ' ' + c.state : '');
-    rec.outcomeEl.style.display = '';
-  }
-
   // Reconcile the confirmation records with the given list
-  // (create/update/remove, all in place) and return the card roots
-  // in order. Placement is the caller's job (placeChildren in
-  // render), so a steady-state push never moves a node it does
-  // not have to.
+  // (create/remove, all in place) and return the card roots in
+  // order. Only pending cards render: a decided or timed-out entry
+  // is treated as absent, so the sweep below removes its card the
+  // moment the decision lands. Placement is the caller's job
+  // (placeChildren in render), so a steady-state push never moves
+  // a node it does not have to.
   function updateConfirmations(list) {
     const seen = new Set();
     const roots = [];
     for (const c of list || []) {
+      if (c.state !== 'pending') continue;
       seen.add(c.id);
       let rec = confirmRecs.get(c.id);
       if (!rec) {
         rec = createConfirmRec(c);
         confirmRecs.set(c.id, rec);
       }
-      updateConfirmRec(rec, c);
       roots.push(rec.root);
     }
     for (const [id, rec] of confirmRecs) {
@@ -2210,10 +2189,10 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
   }
 
   // --- Command confirmation cards ------------------------------------
-  // Same lifecycle as the write cards (pending → one-line outcome),
-  // but the body is the exact command line in a monospace block plus
-  // its working directory and kill window — no diff. Decisions post
-  // back as 'commandDecision'.
+  // Same lifecycle as the write cards (pending → removed on
+  // decision), but the body is the exact command line in a
+  // monospace block plus its working directory and kill window —
+  // no diff. Decisions post back as 'commandDecision'.
   const cmdConfirmRecs = new Map();
 
   function createCmdConfirmRec(c) {
@@ -2232,10 +2211,7 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     actions.appendChild(approveBtn);
     actions.appendChild(rejectBtn);
     root.appendChild(actions);
-    const outcomeEl = el('div', 'confirm-outcome');
-    outcomeEl.style.display = 'none';
-    root.appendChild(outcomeEl);
-    const rec = { root, cmdEl, actions, approveBtn, rejectBtn, outcomeEl, state: '', clicked: false };
+    const rec = { root, cmdEl, actions, approveBtn, rejectBtn, clicked: false };
     approveBtn.addEventListener('click', () => {
       if (rec.clicked) return;
       rec.clicked = true;
@@ -2253,34 +2229,17 @@ export function buildPanelHtml(nonce: string, cspSource: string): string {
     return rec;
   }
 
-  function updateCmdConfirmRec(rec, c) {
-    if (rec.state === c.state) return;
-    rec.state = c.state;
-    if (c.state === 'pending') return;
-    rec.root.classList.add('settled');
-    rec.cmdEl.style.display = 'none';
-    rec.actions.style.display = 'none';
-    const outcome =
-      c.state === 'approved' ? '已批准运行'
-      : c.state === 'rejected' ? '已拒绝 · 未运行'
-      : '已超时 · 未运行';
-    rec.outcomeEl.textContent = outcome;
-    rec.outcomeEl.className = 'confirm-outcome' +
-      (c.state === 'rejected' || c.state === 'timeout' ? ' ' + c.state : '');
-    rec.outcomeEl.style.display = '';
-  }
-
   function updateCommandConfirmations(list) {
     const seen = new Set();
     const roots = [];
     for (const c of list || []) {
+      if (c.state !== 'pending') continue;
       seen.add(c.id);
       let rec = cmdConfirmRecs.get(c.id);
       if (!rec) {
         rec = createCmdConfirmRec(c);
         cmdConfirmRecs.set(c.id, rec);
       }
-      updateCmdConfirmRec(rec, c);
       roots.push(rec.root);
     }
     for (const [id, rec] of cmdConfirmRecs) {
