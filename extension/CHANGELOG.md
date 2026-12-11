@@ -8,6 +8,36 @@ Versions follow the repository's
 [GitHub Releases](https://github.com/MoRijiu/muse-vscode-bridge/releases)
 一一对应。
 
+## 0.6.6
+
+- **Docker for the other two ends**: the relay ships a production
+  Dockerfile (Node 24, SQLite on a `/data` volume, `/health`
+  healthcheck, non-root) plus a ready `docker-compose.yml`; the
+  Muse-side `bridge.py` CLI ships its own Dockerfile
+  (python:3-slim, environment-only configuration).
+- **Tutorials for both ends**: the user-guide page gains full
+  relay-deployment and Muse-side setup sections (Docker and manual
+  paths), and the in-repo docs (`relay/README.md`,
+  `muse-side/INSTALL.md`) cover the Docker routes too.
+- **The extension has an icon**: the guide page's logo — a blue
+  handwritten M in a rounded square — is now the marketplace icon
+  (`icon.svg` source, 512 × 512 PNG).
+- **Send button placement**: the composer's send button now sits
+  at the far right of the footer row (chip and mode selector stay
+  on the left), instead of floating next to the mode selector.
+
+- **另外两端 Docker 化**：中继补齐生产级 Dockerfile（Node 24、
+  SQLite 落 `/data` 卷、`/health` 健康检查、非 root 运行）与开箱
+  即用的 `docker-compose.yml`；Muse 侧 `bridge.py` 命令行也配了
+  自己的 Dockerfile（python:3-slim，配置全走环境变量）。
+- **另外两端的教程补齐**：使用教程页新增「部署中继」与「Muse 侧
+  安装」两整节（Docker 与手动两条路都写了），仓库内文档
+  （`relay/README.md`、`muse-side/INSTALL.md`）同步补上 Docker 路线。
+- **插件有图标了**：教程页的 logo——蓝线条手写 M 加圆角方框——
+  正式成为插件图标（`icon.svg` 源文件 + 512×512 PNG）。
+- **发送按钮位置**：输入区底栏的发送按钮改到最右边（上下文标签
+  与写入模式选择器留在左边），不再挨着模式选择器飘在中间。
+
 ## 0.6.5
 
 - **Listing copy refresh — no behaviour change.** The Marketplace

@@ -1,0 +1,9 @@
+node_modules
+.env
+*.db
+*.db-wal
+*.db-shm
+*.migrated.bak
+test
+Dockerfile
+docker-compose.yml

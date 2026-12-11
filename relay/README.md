@@ -14,11 +14,35 @@ BRIDGE_MUSE_TOKEN=<muse-side token> \
 PORT=8787 npm start
 ```
 
-Or with Docker (pass the same two tokens via `--env` / compose):
+## Run with Docker
+
+The image is Node 24 (Alpine) and stores its SQLite database on a
+`/data` volume, so devices and tasks survive container rebuilds.
+
+With Compose (recommended):
 
 ```bash
-docker build -t muse-vscode-bridge-relay .
+cd relay
+cp .env.example .env   # replace both tokens with long random strings
+docker compose up -d --build
 ```
+
+Or plain Docker:
+
+```bash
+cd relay
+docker build -t muse-vscode-bridge-relay .
+docker run -d --name muse-bridge-relay --restart unless-stopped \
+  -e BRIDGE_ADMIN_TOKEN=<operator token> \
+  -e BRIDGE_MUSE_TOKEN=<muse-side token> \
+  -p 8787:8787 -v muse-bridge-data:/data \
+  muse-vscode-bridge-relay
+```
+
+The container exposes `GET /health` and the Dockerfile wires it as a
+healthcheck. Either way, put the relay behind HTTPS (reverse proxy)
+before exposing it, then open the admin console at
+`https://<your-relay-host>/admin`.
 
 Environment: `PORT`, `HOST`, `BRIDGE_ADMIN_TOKEN`, `BRIDGE_MUSE_TOKEN`
 (must differ — separate scopes), optional `BRIDGE_DB_FILE` (SQLite file

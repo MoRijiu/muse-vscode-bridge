@@ -123,3 +123,25 @@ If all three steps pass, the bridge is live.
 - If the hook reports `bridge_relay_failing`, tell the user in one line
   that the relay has been unreachable; `bridge_recovered` means it is
   back — also one line. Do not nag beyond what the hook wakes you for.
+
+## Optional: run the helper CLI in Docker
+
+If you would rather not keep a bare `bridge.py` on your machine, the
+`muse-side/` directory ships a Dockerfile (python:3-slim) that packages
+the CLI:
+
+```bash
+docker build -t muse-bridge-muse-side muse-side/
+docker run --rm \
+  -e BRIDGE_RELAY_URL=https://bridge.example.com \
+  -e BRIDGE_MUSE_TOKEN=<muse-side token> \
+  muse-bridge-muse-side devices
+```
+
+Every subcommand works the same way (`inbox`, `claim`, `progress`,
+`result`, `call`, …); configuration is environment-only, exactly like
+the bare script, and `BRIDGE_RELAY_IP` stays available for IP pinning.
+One honest limit: the container covers the CLI only. The wake-up hook
+that polls the inbox and wakes you still lives on your own host, next
+to you — run the container from the hook, or keep the bare script for
+the hook and use Docker for ad-hoc commands.
